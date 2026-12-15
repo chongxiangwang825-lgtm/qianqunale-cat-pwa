@@ -49,6 +49,13 @@
             </button>
           </div>
 
+          <button id="btn-smart-paste-header" type="button" title="读取剪贴板中的支付截图文字或短信一键记账"
+            class="inline-flex h-8 sm:h-9 px-3 sm:px-3.5 rounded-full primary-soft border transition items-center gap-1.5 text-xs sm:text-sm font-semibold whitespace-nowrap"
+            style="border-color:var(--cat-border);">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"></rect><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path><path d="m9 14 2 2 4-4"></path></svg>
+            <span>粘贴速记</span>
+          </button>
+
           <button id="btn-open-add" type="button"
             class="hidden md:inline-flex h-9 px-4 rounded-full btn-cat-primary transition items-center gap-1.5 text-sm font-semibold">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
@@ -136,7 +143,16 @@
         </section>
 
         <!-- Inline Quick Add -->
-        <section class="cat-card p-3.5" aria-label="快速记一笔">
+        <section class="cat-card p-3.5 space-y-2.5" aria-label="快速记一笔">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-semibold text-[var(--muted-foreground)]">随手记一笔</span>
+            <button id="btn-smart-paste-home" type="button"
+              class="inline-flex items-center gap-1.5 h-7 px-3 rounded-full primary-soft border text-xs font-semibold transition"
+              style="border-color:var(--cat-border);">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"></rect><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path><path d="m9 14 2 2 4-4"></path></svg>
+              <span>粘贴速记</span>
+            </button>
+          </div>
           <form id="quick-add-form" class="flex flex-col sm:flex-row sm:items-center gap-2.5">
             <div class="flex items-center gap-2 shrink-0">
               <div class="inline-flex rounded-full border p-0.5 text-xs font-semibold" style="background:var(--cat-subtle); border-color:var(--cat-border);">
@@ -312,6 +328,22 @@
                   <li>把解压出的 <code>.csv</code> 存到「文件」，直接上传即可自动解码中文</li>
                 </ol>
               </div>
+            </div>
+          </details>
+
+          <details id="shortcut-guide-details" class="rounded-2xl border px-3.5 py-2.5 text-xs" style="background:var(--cat-subtle); border-color:var(--cat-border);">
+            <summary class="cursor-pointer font-semibold flex items-center justify-between">
+              <span>iPhone 敲两下背面「截屏自动识图记账」怎么配？</span>
+              <span class="text-[var(--muted-foreground)]">展开配置 ▾</span>
+            </summary>
+            <div class="mt-3 pt-3 border-t text-[var(--muted-foreground)] leading-relaxed space-y-2" style="border-color:var(--cat-border);">
+              <ol class="list-decimal pl-4 space-y-1">
+                <li>打开 iPhone 自带 <strong class="text-[var(--foreground)]">快捷指令</strong> App，点右上角 <code>+</code> 新建，命名为「小猫识图记账」</li>
+                <li>依次添加 3 个操作：<strong class="text-[var(--foreground)]">截屏</strong> → <strong class="text-[var(--foreground)]">从图像提取文本</strong>（选「截屏」）→ <strong class="text-[var(--foreground)]">拷贝至剪贴板</strong>（选「来自图像的文本」）</li>
+                <li>（可选）再加一个 <strong class="text-[var(--foreground)]">显示通知</strong>，写「已提取账单，打开小猫粘贴速记」</li>
+                <li>打开 iPhone <strong class="text-[var(--foreground)]">设置 → 辅助功能 → 触控 → 轻点背面 → 轻点两下</strong>，选刚建好的「小猫识图记账」</li>
+                <li>以后微信/支付宝付完款，直接<strong class="text-[var(--foreground)]">轻点两下手机背面</strong>，点开桌面「钱去哪了」→ 点顶部 <strong class="text-[var(--foreground)]">粘贴速记</strong>，金额/商户/分类自动填好，一键保存喵～</li>
+              </ol>
             </div>
           </details>
         </div>
@@ -520,6 +552,29 @@
           <button id="btn-close-tx-modal" type="button" aria-label="关闭" class="w-8 h-8 rounded-full flex items-center justify-center text-[var(--muted-foreground)] surface-subtle">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
           </button>
+        </div>
+        <div id="modal-smart-paste-wrap" class="space-y-2">
+          <div class="flex items-center gap-2">
+            <button id="btn-smart-paste-modal" type="button"
+              class="flex-1 h-9 px-3 rounded-2xl primary-soft border flex items-center justify-center gap-1.5 text-xs font-semibold transition"
+              style="border-color:var(--cat-border);">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"></rect><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path><path d="m9 14 2 2 4-4"></path></svg>
+              <span>一键读取剪贴板识别</span>
+            </button>
+            <button id="btn-toggle-paste-box" type="button"
+              class="h-9 px-3 rounded-2xl btn-cat-secondary text-xs font-semibold shrink-0">
+              粘贴/一句话
+            </button>
+          </div>
+          <div id="smart-paste-feedback" class="hidden px-3 py-2 rounded-2xl success-soft text-xs font-medium leading-snug"></div>
+          <div id="smart-paste-panel" class="hidden p-3 rounded-2xl border space-y-2" style="background:var(--cat-subtle); border-color:var(--cat-border);">
+            <textarea id="smart-paste-input" rows="3" placeholder="长按粘贴支付截图识别文字、银行扣款短信，或直接语音/打字输入：如「瑞幸拿铁 18.5 微信」"
+              class="app-input w-full p-2.5 rounded-xl text-xs leading-relaxed"></textarea>
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs text-[var(--muted-foreground)]">支持微信/支付宝截图 OCR、银行短信、口语速记</span>
+              <button id="btn-parse-paste-box" type="button" class="h-7 px-3 rounded-full btn-cat-primary text-xs font-semibold shrink-0">立即识别</button>
+            </div>
+          </div>
         </div>
         <form id="tx-form" class="space-y-4">
           <input type="hidden" id="tx-edit-id" value="" />

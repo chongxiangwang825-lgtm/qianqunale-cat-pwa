@@ -413,7 +413,9 @@ input[type="search"]::-webkit-search-decoration {
   .sm\:p-4 { padding: 1rem; }
   .sm\:p-5 { padding: 1.25rem; }
   .sm\:p-6 { padding: 1.5rem; }
+  .sm\:px-3\.5 { padding-left: 0.875rem; padding-right: 0.875rem; }
   .sm\:px-6 { padding-left: 1.5rem; padding-right: 1.5rem; }
+  .sm\:h-9 { height: 2.25rem; }
   .sm\:w-28 { width: 7rem; }
   .sm\:w-32 { width: 8rem; }
   .sm\:w-\[58\%\] { width: 58%; }
@@ -656,9 +658,15 @@ select.app-input {
   box-shadow: 0 0 0 2.5px var(--cat-primary-soft);
 }
 
+textarea.app-input {
+  resize: vertical;
+  min-height: 76px;
+}
+
 /* Prevent Safari iOS auto-zoom when focusing text/number inputs on phone screens */
 @media (hover: none) and (pointer: coarse) {
-  input.app-input {
+  input.app-input,
+  textarea.app-input {
     font-size: 16px;
   }
 }

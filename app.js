@@ -255,6 +255,314 @@ const BillImporter = (() => {
   return { parseFile, classify };
 })();
 
+/* ==================== SMART CLIPBOARD / OCR / NATURAL TEXT PARSER ==================== */
+const SmartTextParser = (() => {
+  'use strict';
+
+  const STATUS_BAR_RE = /^(?:5GA?|5G|4G|3G|LTE|HD|VoLTE|Wi-?Fi|中国移动|中国联通|中国电信|中国广电|无SIM卡|飞行模式|专注|低电量|\d{1,2}[:：]\d{2}|\d{1,3}%?|[•·|丨\s])+$/i;
+  const STATUS_TOKEN_RE = /(?:5GA?|5G|4G|3G|LTE|HD|VoLTE|Wi-?Fi|中国移动|中国联通|中国电信|中国广电|无SIM卡|飞行模式|专注|低电量|\d{1,2}[:：]\d{2}|\d{1,3}%)/i;
+  const BOILERPLATE_EXACT = new Set([
+    '支付成功','付款成功','交易成功','收款成功','转账成功','已收钱','已支付','支付完成','付款完成','完成','确定','关闭','返回','更多','详情',
+    '账单详情','全部账单','微信支付','支付宝','微信转账','零钱','零钱通','花呗','余额宝','信用卡','储蓄卡','去评价','再来一单','返回商家',
+    '对此订单有疑惑','常见问题','查看往来记录','定位','标签和备注','服务','投诉','发票','电子回单','立即领取','查看详情','账单服务',
+    '摇一摇有惊喜','商家优惠','支付有礼','本次消费','向商户付款','付款给','收款方','付款方','商品','商品说明','商品名称','交易对方','商户','商家'
+  ]);
+  const META_LINE_RE = /^(?:当前状态|支付状态|交易状态|支付时间|付款时间|创建时间|交易时间|转账时间|收款时间|支付方式|付款方式|收\/?付款方式|支付渠道|收单机构|交易单号|商户单号|商户全称|订单号|订单编号|交易订单号|商家订单号|账单分类|交易分类|交易类型|支付机构|由财付通|由网联|温馨提示|对此订单|客服|账单服务|优惠|立减|积分|余额|可用额度)/;
+  const PURE_AMT_LINE_RE = /^[+-]?\s*(?:人民币|RMB|CNY|[¥￥$€£])?\s*[+-]?\s*\d+(?:,\d{3})*(?:\.\d{1,2})?\s*(?:元|块)?$/;
+
+  function pad2(n) { return String(n).padStart(2, '0'); }
+  function fmtDateLocal(d) { return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`; }
+
+  function normalizeText(raw) {
+    return String(raw || '')
+      .replace(/\u00a0/g, ' ')
+      .replace(/￥/g, '¥')
+      .replace(/：/g, ':')
+      .replace(/（/g, '(')
+      .replace(/）/g, ')')
+      .replace(/，/g, ',')
+      .trim();
+  }
+
+  function stripStatusBarLines(lines) {
+    if (lines.length < 2) return lines;
+    let hasStatusHint = false;
+    const headLimit = Math.min(4, lines.length);
+    for (let i = 0; i < headLimit; i++) {
+      if (STATUS_TOKEN_RE.test(lines[i])) {
+        hasStatusHint = true;
+      }
+    }
+    return lines.filter((line, idx) => {
+      if (idx < 4) {
+        if (STATUS_TOKEN_RE.test(line) && STATUS_BAR_RE.test(line)) return false;
+        if (hasStatusHint && /^\d{1,3}$/.test(line) && Number(line) <= 100) return false;
+      }
+      return true;
+    });
+  }
+
+  function extractDate(text, now) {
+    const base = now instanceof Date ? now : new Date();
+    const mFull = text.match(/(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
+    if (mFull) return `${mFull[1]}-${pad2(Number(mFull[2]))}-${pad2(Number(mFull[3]))}`;
+    const mMD = text.match(/(\d{1,2})月(\d{1,2})[日号]/);
+    if (mMD) {
+      const mo = Number(mMD[1]), da = Number(mMD[2]);
+      if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
+        let yr = base.getFullYear();
+        if (mo > base.getMonth() + 2) yr -= 1;
+        return `${yr}-${pad2(mo)}-${pad2(da)}`;
+      }
+    }
+    if (/前天/.test(text)) { const d = new Date(base); d.setDate(d.getDate() - 2); return fmtDateLocal(d); }
+    if (/昨天|昨日/.test(text)) { const d = new Date(base); d.setDate(d.getDate() - 1); return fmtDateLocal(d); }
+    return fmtDateLocal(base);
+  }
+
+  function detectAccount(text, defaultAccount) {
+    const payMethodMatch = text.match(/(?:付款方式|支付方式|收\/?付款方式|支付渠道)\s*[:\s]\s*([^\n]{1,24})/);
+    const methodZone = payMethodMatch ? payMethodMatch[1] : '';
+    const checkZone = (z) => {
+      if (!z) return null;
+      if (/花呗/.test(z)) return '支付宝';
+      if (/信用卡|贷记卡/i.test(z)) return '信用卡';
+      if (/储蓄卡|借记卡/i.test(z)) return '储蓄卡';
+      if (/支付宝|余额宝/i.test(z)) return '支付宝';
+      if (/微信|零钱通|零钱|财付通/i.test(z)) return '微信支付';
+      if (/现金/.test(z)) return '现金';
+      return null;
+    };
+    const fromMethod = checkZone(methodZone);
+    if (fromMethod) return fromMethod;
+    const fromAll = checkZone(text);
+    if (fromAll) return fromAll;
+    if (/apple\s*pay/i.test(text)) return '信用卡';
+    if (/(?:招商|工商|建设|农业|中国|交通|邮储|平安|中信|光大|民生|浦发|兴业|广发|华夏|北京|上海|宁波)银行/.test(text)) {
+      return /信用卡|贷记卡/.test(text) ? '信用卡' : '储蓄卡';
+    }
+    return defaultAccount || '微信支付';
+  }
+
+  function detectSourceLabel(text) {
+    if (/【[^】]{2,12}银行】|尾号\d{4}.*(?:消费|支出|入账|余额)/.test(text)) return '银行短信';
+    if (/微信支付|零钱通|微信转账|由财付通/.test(text)) return '微信支付';
+    if (/支付宝|花呗|余额宝|由网联/.test(text)) return '支付宝';
+    if (/支付成功|付款成功|账单详情/.test(text)) return '支付截图';
+    return '智能速记';
+  }
+
+  function extractAmount(text) {
+    let cleaned = text
+      .replace(/(?:尾号|卡号后四位|末四位)\s*\d{2,6}/g, ' ')
+      .replace(/\(\d{4}\)/g, ' ')
+      .replace(/(?:交易单号|商户单号|订单号|订单编号|流水号|单号|参考号|卡号)\s*[:\s]*[A-Za-z0-9_-]{6,}/g, ' ')
+      .replace(/\b\d{9,}\b/g, ' ')
+      .replace(/\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?/g, ' ')
+      .replace(/\d{1,2}月\d{1,2}[日号]/g, ' ')
+      .replace(/\d{1,2}:\d{2}(?::\d{2})?/g, ' ')
+      .replace(/(?:当前|可用|账户|卡内|交易后|活期|剩余)?(?:余额|可用额度|信用额度|总额度|额度|积分|金币|优惠券|立减|已减|优惠|抵扣|减免|满减|原价|手续费|汇率)\s*[:为]?\s*(?:人民币|RMB|CNY|[¥$€£])?\s*[+-]?\s*\d+(?:,\d{3})*(?:\.\d{1,2})?\s*元?/gi, ' ')
+      .replace(/\d+(?:\.\d+)?%/g, ' ');
+
+    const toNum = s => {
+      const v = parseFloat(String(s || '').replace(/,/g, ''));
+      return Number.isFinite(v) && v > 0 && v < 10000000 ? Math.round(v * 100) / 100 : null;
+    };
+
+    // P1: Explicit currency symbol (¥18.00, -¥36.50, ¥ 128.50)
+    let m = cleaned.match(/([+-]?)\s*[¥$€£]\s*([+-]?)\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)/);
+    if (m) {
+      const amt = toNum(m[3]);
+      if (amt) return { amount: amt, sign: m[1] || m[2] || '', rawToken: m[0] };
+    }
+
+    // P2: Standalone signed decimal line (-38.00 / +128.00 in bill detail)
+    m = cleaned.match(/^\s*([+-])\s*(\d+(?:,\d{3})*\.\d{1,2})\s*元?\s*$/m);
+    if (m) {
+      const amt = toNum(m[2]);
+      if (amt) return { amount: amt, sign: m[1], rawToken: m[0] };
+    }
+
+    // P3: Keyword-anchored amount (bank SMS & spoken Chinese)
+    m = cleaned.match(/(?:消费|支出|支取|付款|实付款?|支付|扣款|扣费|转账|转出|汇出|收入|入账|到账|存入|收到|收款|退款|退回|报销|花了|花|买单|共计|合计|金额|应付|总计)[^\d¥\n]{0,12}(?:人民币|RMB|CNY|[¥$€£])?\s*([+-]?)\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)\s*元?/i);
+    if (m) {
+      const amt = toNum(m[2]);
+      if (amt) return { amount: amt, sign: m[1] || '', rawToken: m[0] };
+    }
+
+    // P4: Explicit RMB/CNY or trailing 元/块
+    m = cleaned.match(/(?:人民币|RMB|CNY)\s*([+-]?)\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)/i);
+    if (m) {
+      const amt = toNum(m[2]);
+      if (amt) return { amount: amt, sign: m[1] || '', rawToken: m[0] };
+    }
+    m = cleaned.match(/([+-]?)\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:元|块钱|块)/);
+    if (m) {
+      const amt = toNum(m[2]);
+      if (amt) return { amount: amt, sign: m[1] || '', rawToken: m[0] };
+    }
+
+    // P5: Standalone decimal line (18.50 on its own OCR line)
+    m = cleaned.match(/^\s*(\d+(?:,\d{3})*\.\d{2})\s*$/m);
+    if (m) {
+      const amt = toNum(m[1]);
+      if (amt) return { amount: amt, sign: '', rawToken: m[0] };
+    }
+
+    // P6: Fallback number (for short notes like "瑞幸 18" or "打车 32.5")
+    const nums = [];
+    const numRe = /([+-]?)\b(\d+(?:,\d{3})*(?:\.\d{1,2})?)\b/g;
+    while ((m = numRe.exec(cleaned)) !== null) {
+      const amt = toNum(m[2]);
+      if (amt) nums.push({ amount: amt, sign: m[1] || '', rawToken: m[0], hasDec: m[2].includes('.') });
+    }
+    if (nums.length) {
+      const dec = nums.find(x => x.hasDec);
+      return dec || nums[nums.length - 1];
+    }
+    return null;
+  }
+
+  function detectType(text, sign) {
+    if (sign === '+') return 'income';
+    if (sign === '-') return 'expense';
+    const hasExp = /(?:支付成功|付款成功|实付|消费|支出|支取|扣款|扣费|买单|花了|花掉|转出|付款给)/.test(text);
+    const hasInc = /(?:已收钱|收款成功|收入|入账|到账|存入|收到|发薪|发工资|工资|薪资|报销|退款|退回|返现|收益|分红|理赔)/.test(text);
+    if (hasInc && !hasExp) return 'income';
+    return 'expense';
+  }
+
+  function extractNote(lines, fullText, amtInfo) {
+    // 1. Labeled merchant / item fields (bill detail / structured OCR / SMS)
+    let merchant = '', item = '';
+    const merchLabels = /^(?:收款方|交易对方|商户名称|商户全称|商户|商家|对方|付款方)$/;
+    const itemLabels = /^(?:商品说明|商品名称|商品)$/;
+    const labeledLines = new Set();
+    for (let i = 0; i < lines.length; i++) {
+      const ln = lines[i];
+      const mm = ln.match(/^(?:收款方|交易对方|商户名称|商户全称|商户|商家|对方|付款方)\s*[:\s]\s*(.+)$/);
+      if (mm && !merchant) { merchant = mm[1].trim(); labeledLines.add(i); continue; }
+      if (merchLabels.test(ln) && lines[i + 1] && !merchant && !PURE_AMT_LINE_RE.test(lines[i + 1])) {
+        merchant = lines[i + 1].trim(); labeledLines.add(i); labeledLines.add(i + 1); continue;
+      }
+      const im = ln.match(/^(?:商品说明|商品名称|商品)\s*[:\s]\s*(.+)$/);
+      if (im && !item) { item = im[1].trim(); labeledLines.add(i); continue; }
+      if (itemLabels.test(ln) && lines[i + 1] && !item && !PURE_AMT_LINE_RE.test(lines[i + 1])) {
+        item = lines[i + 1].trim(); labeledLines.add(i); labeledLines.add(i + 1); continue;
+      }
+    }
+
+    // Bank SMS parenthetical merchant or "商户：XXX"
+    if (!merchant) {
+      const smsParen = fullText.match(/(?:消费|支出|支付|付款)[^\n(]{0,18}\(([^)]{2,30})\)/);
+      if (smsParen && !/^(?:人民币|RMB|微信支付|支付宝|快捷支付|网上支付|消费|支出)$/i.test(smsParen[1].trim())) {
+        merchant = smsParen[1].trim();
+      }
+    }
+    if (!merchant) {
+      const smsMerch = fullText.match(/(?:商户|商家|对方)[:\s]+([^,。;\n]{2,28})/);
+      if (smsMerch) merchant = smsMerch[1].trim();
+    }
+    if (!merchant) {
+      const smsAt = fullText.match(/在([^,。;\n]{2,22}?)(?:消费|支出|刷卡|付款)/);
+      if (smsAt) merchant = smsAt[1].trim();
+    }
+
+    // Multi-line OCR candidate extraction (used when merchant is unlabelled, e.g. bill detail header above amount)
+    const ocrCandidates = [];
+    if (lines.length >= 2) {
+      for (let i = 0; i < lines.length; i++) {
+        if (labeledLines.has(i)) continue;
+        const ln = lines[i];
+        if (!ln || ln.length < 2) continue;
+        if (BOILERPLATE_EXACT.has(ln)) continue;
+        if (META_LINE_RE.test(ln)) continue;
+        if (PURE_AMT_LINE_RE.test(ln)) continue;
+        if (/^【[^】]{2,12}银行】/.test(ln)) continue;
+        if (/^\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}/.test(ln)) continue;
+        if (/^(?:点击|查看|立即|使用|已优惠|满\d|减\d|可享|本服务由)/.test(ln)) continue;
+        if (/^[\d\s.,:%/\\-]+$/.test(ln)) continue;
+        ocrCandidates.push(ln);
+      }
+    }
+
+    if (!merchant && ocrCandidates.length) {
+      merchant = ocrCandidates[0];
+    }
+
+    if (merchant || item) {
+      const parts = [];
+      if (merchant) parts.push(merchant);
+      if (item && (!merchant || (!merchant.includes(item) && !item.includes(merchant)))) parts.push(item);
+      else if (!item && ocrCandidates.length > 1 && ocrCandidates[0] === merchant) parts.push(ocrCandidates[1]);
+      return parts.join(' · ').slice(0, 60);
+    }
+
+    // 3. Natural language / single-line SMS cleanup
+    let clean = fullText
+      .replace(/【[^】]{2,16}】/g, ' ')
+      .replace(/(?:您?尾号\s*\d{2,6}(?:的)?(?:信用卡|储蓄卡|借记卡|账户)?)/g, ' ')
+      .replace(/(?:当前|可用|账户|交易后|剩余)?(?:余额|可用额度|信用额度|额度)\s*[:为]?\s*(?:人民币|RMB|CNY|[¥$€£])?\s*\d+(?:,\d{3})*(?:\.\d{1,2})?\s*元?/gi, ' ')
+      .replace(/\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?/g, ' ')
+      .replace(/\d{1,2}月\d{1,2}[日号]/g, ' ')
+      .replace(/\d{1,2}:\d{2}(?::\d{2})?/g, ' ')
+      .replace(/[¥$€£]\s*[+-]?\s*\d+(?:,\d{3})*(?:\.\d{1,2})?/g, ' ');
+    if (amtInfo && amtInfo.amount) {
+      const numStr = String(amtInfo.amount).replace('.', '\\.');
+      const decTail = String(amtInfo.amount).includes('.') ? '0*' : '(?:\\.0+)?';
+      clean = clean.replace(new RegExp(`[+-]?\\s*${numStr}${decTail}\\s*(?:元|块钱|块)?`, 'g'), ' ');
+    }
+    clean = clean
+      .replace(/(?:微信支付|支付宝|花呗|余额宝|零钱通|零钱|信用卡|储蓄卡|借记卡|账户|现金|微信|人民币|RMB|CNY)/gi, ' ')
+      .replace(/(?:今天|昨天|昨日|前天|刚才|刚刚|于|在|用|通过|花了|花掉|消费了|消费|支出了|支出|支取|付款了|付款|支付了|支付|买了|买单|付了|收到|收入|入账|到账|存入|元|块钱|块)/g, ' ')
+      .replace(/[，,。.!！?？;；:：()（）\-+]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return clean.slice(0, 60);
+  }
+
+  function parse(rawText, opts = {}) {
+    const normalized = normalizeText(rawText);
+    if (!normalized) return { ok: false, error: '剪贴板为空，请先复制支付文字或敲两下背面截屏识别' };
+    const rawLines = normalized.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    const lines = stripStatusBarLines(rawLines);
+    const bodyText = lines.join('\n');
+    if (!bodyText) return { ok: false, error: '未识别到有效账单内容' };
+
+    const amtInfo = extractAmount(bodyText);
+    if (!amtInfo) return { ok: false, error: '未在文本中识别到有效金额，可尝试手动输入如「瑞幸 18」' };
+
+    const type = detectType(bodyText, amtInfo.sign);
+    const date = extractDate(bodyText, opts.now);
+    const account = detectAccount(bodyText, opts.defaultAccount);
+    const sourceLabel = detectSourceLabel(bodyText);
+    const note = extractNote(lines, bodyText, amtInfo);
+
+    const cls = BillImporter.classify({
+      type,
+      merchant: note,
+      note,
+      categories: opts.categories || [],
+      customRules: opts.customRules || []
+    });
+
+    return {
+      ok: true,
+      amount: amtInfo.amount,
+      type,
+      categoryId: cls.categoryId,
+      matchedBy: cls.matchedBy,
+      confidence: cls.confidence,
+      date,
+      account,
+      note,
+      sourceLabel
+    };
+  }
+
+  return { parse };
+})();
+
 /* ==================== MAIN APPLICATION ==================== */
 (() => {
   'use strict';
@@ -915,9 +1223,28 @@ const BillImporter = (() => {
     }).join('');
     g.querySelectorAll('.mc-btn').forEach(b=>b.onclick=()=>{ ui.modalCat=b.dataset.mc; ui.modalManual=true; renderModalCats(); });
   }
-  function openModal(eid=null, defType='expense') {
+  function resetSmartPasteUi() {
+    const fb = document.getElementById('smart-paste-feedback');
+    const panel = document.getElementById('smart-paste-panel');
+    const inp = document.getElementById('smart-paste-input');
+    if (fb) { fb.classList.add('hidden'); fb.textContent = ''; }
+    if (panel) panel.classList.add('hidden');
+    if (inp) inp.value = '';
+  }
+
+  function showSmartFeedback(msg, isWarn=false) {
+    const fb = document.getElementById('smart-paste-feedback');
+    if (!fb) return;
+    fb.textContent = msg;
+    fb.className = `px-3 py-2 rounded-2xl text-xs font-medium leading-snug ${isWarn ? 'warning-soft' : 'success-soft'}`;
+    fb.classList.remove('hidden');
+  }
+
+  function openModal(eid=null, defType='expense', opts={}) {
     const m = document.getElementById('tx-modal'), db = document.getElementById('btn-modal-delete');
+    const spWrap = document.getElementById('modal-smart-paste-wrap');
     ui.modalManual = Boolean(eid);
+    resetSmartPasteUi();
     if (eid) {
       const tx = state.transactions.find(t=>t.id===eid); if (!tx) return;
       document.getElementById('tx-modal-title').textContent = '编辑记录';
@@ -928,6 +1255,7 @@ const BillImporter = (() => {
       document.getElementById('tx-account').value = ACCOUNTS.includes(tx.account)?tx.account:ACCOUNTS[0];
       document.getElementById('tx-note').value = tx.note||'';
       db.classList.remove('hidden');
+      if (spWrap) spWrap.classList.add('hidden');
     } else {
       document.getElementById('tx-modal-title').textContent = '记一笔';
       document.getElementById('tx-edit-id').value = '';
@@ -938,11 +1266,75 @@ const BillImporter = (() => {
       document.getElementById('tx-account').value = ui.lastAccount;
       document.getElementById('tx-note').value = '';
       db.classList.add('hidden');
+      if (spWrap) spWrap.classList.remove('hidden');
     }
     renderModalCats(); m.classList.remove('hidden');
-    setTimeout(()=>document.getElementById('tx-amount').focus(), 40);
+    if (opts.openPasteBox) {
+      const panel = document.getElementById('smart-paste-panel');
+      if (panel) panel.classList.remove('hidden');
+      setTimeout(() => document.getElementById('smart-paste-input')?.focus(), 40);
+    } else if (!opts.skipFocus) {
+      setTimeout(() => document.getElementById('tx-amount').focus(), 40);
+    }
   }
   const closeModal = () => document.getElementById('tx-modal').classList.add('hidden');
+
+  function applySmartText(rawText, fromClipboard=false) {
+    const parsed = SmartTextParser.parse(rawText, {
+      categories: state.categories,
+      customRules: state.customRules,
+      defaultAccount: ui.lastAccount
+    });
+    const m = document.getElementById('tx-modal');
+    if (m.classList.contains('hidden')) openModal(null, parsed.ok ? parsed.type : 'expense', { skipFocus: true });
+
+    if (!parsed.ok) {
+      const panel = document.getElementById('smart-paste-panel');
+      const inp = document.getElementById('smart-paste-input');
+      if (panel) panel.classList.remove('hidden');
+      if (inp && rawText && !inp.value) inp.value = String(rawText).slice(0, 500);
+      showSmartFeedback(parsed.error, true);
+      setTimeout(() => inp?.focus(), 40);
+      return false;
+    }
+
+    ui.modalType = parsed.type;
+    ui.modalCat = parsed.categoryId;
+    ui.modalManual = true;
+    document.getElementById('tx-amount').value = String(parsed.amount);
+    document.getElementById('tx-date').value = parsed.date;
+    document.getElementById('tx-account').value = ACCOUNTS.includes(parsed.account) ? parsed.account : ui.lastAccount;
+    document.getElementById('tx-note').value = parsed.note || '';
+    renderModalCats();
+
+    const catName = getCat(parsed.categoryId).name;
+    const panel = document.getElementById('smart-paste-panel');
+    if (panel) panel.classList.add('hidden');
+    const summaryParts = [parsed.account, catName];
+    if (parsed.note) summaryParts.push(parsed.note);
+    showSmartFeedback(`✨ 已从${parsed.sourceLabel}识别：${summaryParts.join(' · ')}（核对无误点「保存记录」即可）`, false);
+    if (fromClipboard) toast(`已识别 ${parsed.type === 'income' ? '+' : '-'}${fmtMoney(parsed.amount)}，点保存即可记入喵～`);
+    return true;
+  }
+
+  async function triggerClipboardSmartPaste() {
+    if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+      try {
+        const text = await navigator.clipboard.readText();
+        if (text && text.trim()) {
+          applySmartText(text, true);
+          return;
+        }
+        openModal(null, 'expense', { openPasteBox: true });
+        showSmartFeedback('剪贴板是空的：可先轻点两下手机背面识图，或直接在这里粘贴 / 输入如「瑞幸 18」', true);
+        return;
+      } catch (e) {
+        // Fallback when iOS paste confirmation is dismissed or clipboard API unavailable
+      }
+    }
+    openModal(null, 'expense', { openPasteBox: true });
+    showSmartFeedback('请长按下方输入框点「粘贴」即可自动识别（也可直接输入如「瑞幸 18」）', false);
+  }
 
   function downloadBlob(blob, name) {
     const u = URL.createObjectURL(blob), a = document.createElement('a');
@@ -977,9 +1369,18 @@ const BillImporter = (() => {
     window.addEventListener('offline', refreshNetStatus);
 
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+      const hadController = Boolean(navigator.serviceWorker.controller);
+      let reloading = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (hadController && !reloading) {
+          reloading = true;
+          window.location.reload();
+        }
+      });
       window.addEventListener('load', () => {
         navigator.serviceWorker.register('./sw.js', { scope: './' })
           .then((reg) => {
+            reg.update().catch(() => {});
             if (reg.active || navigator.serviceWorker.controller) {
               updateOfflineBadge(isStandalone ? '主屏幕独立离线就绪' : '离线缓存已就绪', 'success-soft');
             } else {
@@ -1011,6 +1412,33 @@ const BillImporter = (() => {
     document.querySelectorAll('.nav-tab, .mob-tab').forEach(b=>b.onclick=()=>{ ui.activeTab=b.dataset.tab; renderAll(); window.scrollTo({top:0}); });
     document.getElementById('btn-open-add').onclick = () => openModal();
     document.getElementById('btn-mobile-add').onclick = () => openModal();
+    document.getElementById('btn-smart-paste-header').onclick = () => triggerClipboardSmartPaste();
+    document.getElementById('btn-smart-paste-home').onclick = () => triggerClipboardSmartPaste();
+    document.getElementById('btn-smart-paste-modal').onclick = () => triggerClipboardSmartPaste();
+    document.getElementById('btn-toggle-paste-box').onclick = () => {
+      const panel = document.getElementById('smart-paste-panel');
+      if (!panel) return;
+      const willShow = panel.classList.contains('hidden');
+      panel.classList.toggle('hidden', !willShow);
+      if (willShow) setTimeout(() => document.getElementById('smart-paste-input')?.focus(), 30);
+    };
+    document.getElementById('btn-parse-paste-box').onclick = () => {
+      const txt = document.getElementById('smart-paste-input')?.value || '';
+      applySmartText(txt, false);
+    };
+    document.getElementById('smart-paste-input').addEventListener('paste', () => {
+      setTimeout(() => {
+        const txt = document.getElementById('smart-paste-input')?.value || '';
+        if (txt.trim()) applySmartText(txt, false);
+      }, 20);
+    });
+    document.getElementById('smart-paste-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        const txt = document.getElementById('smart-paste-input')?.value || '';
+        applySmartText(txt, false);
+      }
+    });
     document.getElementById('btn-quick-budget').onclick = () => { ui.activeTab='budget'; renderAll(); };
     document.getElementById('btn-view-all-ledger').onclick = () => { ui.activeTab='ledger'; renderAll(); };
     document.getElementById('btn-banner-import').onclick = () => { ui.activeTab='import'; renderAll(); };
