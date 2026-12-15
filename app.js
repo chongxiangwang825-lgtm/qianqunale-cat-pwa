@@ -265,7 +265,7 @@ const SmartTextParser = (() => {
   const DISCOUNT_LABEL_RE = /(?:团购神券|神券|活动优惠|商家优惠|平台优惠|店铺优惠|商品优惠|优惠券|红包抵扣|红包|立减金?|满减|抵扣|减免|折扣|代金券|补贴|积分抵扣|支付立减|碰一下立减|随机立减|银行立减|优惠)/;
   const BOILERPLATE_EXACT = new Set([
     '支付成功','付款成功','交易成功','收款成功','转账成功','已收钱','已支付','支付完成','付款完成','完成','确定','关闭','返回','更多','详情','回首页',
-    '账单详情','全部账单','微信支付','支付宝','微信转账','零钱','零钱通','花呗','余额宝','信用卡','储蓄卡','去评价','再来一单','返回商家',
+    '账单详情','全部账单','微信支付','支付宝','微信转账','零钱','零钱通','花呗','花贝','余额宝','信用卡','储蓄卡','去评价','再来一单','返回商家',
     '对此订单有疑惑','常见问题','查看往来记录','定位','标签和备注','服务','投诉','发票','电子回单','立即领取','查看详情','账单服务',
     '摇一摇有惊喜','商家优惠','支付有礼','本次消费','向商户付款','付款给','收款方','付款方','商品','商品说明','商品名称','交易对方','商户','商家',
     '交易方式','支付方式','付款方式','团购神券','活动优惠','平台优惠','店铺优惠','商品优惠','红包抵扣','立减金','去查看','去领取','去看看','免费领','即将过期'
@@ -293,13 +293,19 @@ const SmartTextParser = (() => {
       .trim();
   }
 
+  function stripDecorGlyphs(s) {
+    return String(s || '')
+      .replace(/^[\uFE0E\uFE0F\u200D✓✔☑✅♥♡❤❥❣•·●○◎◉☆★▶▷►▸<>√vV\s]+(?=\S)/, '')
+      .replace(/[\s\uFE0E\uFE0F\u200D✓✔☑✅♥♡❤❥❣•·●○◎◉☆★▶▷►▸<>√]+$/, '')
+      .trim();
+  }
+
   function isStatusBarLine(line) {
     if (!STATUS_TOKEN_RE.test(line)) return false;
     const remainder = line
       .replace(/(?:5GA?|5G|4G|3G|LTE|HD|VoLTE|Wi-?Fi|中国移动|中国联通|中国电信|中国广电|无SIM卡|飞行模式|专注|低电量)/gi, ' ')
       .replace(/\d{1,2}[:：]\d{2}/g, ' ')
-      .replace(/\b\d{1,3}%?/g, ' ')
-      .replace(/(?:^|\s)[ilI|丨]+(?=\s|$)/g, ' ')
+      .replace(/\b[0-9OQoGDlISZB]{1,4}%?/g, ' ')
       .replace(/[:!！;；.,·•|丨/\\()\[\]'"~`^_=+*\-\s]+/g, '')
       .trim();
     return remainder.length === 0;
@@ -315,7 +321,7 @@ const SmartTextParser = (() => {
     return lines.filter((line, idx) => {
       if (idx < 5) {
         if (isStatusBarLine(line)) return false;
-        if (hasStatusHint && /^\d{1,3}$/.test(line) && Number(line) <= 100) return false;
+        if (hasStatusHint && /^(?:\d{1,3}|[0-9OQoG][0-9OQoGDlISZB]|[0-9OQoGDlISZB][0-9OQoG])%?$/.test(line)) return false;
         if (/^[:!！;；.,·•|丨ilI\s]{2,}$/.test(line)) return false;
       }
       return true;
@@ -326,7 +332,7 @@ const SmartTextParser = (() => {
     if (lines.length < 3) return lines;
     const isPaymentScreen = lines.some(ln => /(?:支付成功|付款成功|交易成功|账单详情|交易方式|付款方式|支付方式)/.test(ln));
     if (!isPaymentScreen) return lines;
-    const cutIdx = lines.findIndex(ln => PROMO_CUTOFF_RE.test(ln));
+    const cutIdx = lines.findIndex(ln => PROMO_CUTOFF_RE.test(stripDecorGlyphs(ln)));
     return cutIdx >= 2 ? lines.slice(0, cutIdx) : lines;
   }
 
@@ -348,12 +354,12 @@ const SmartTextParser = (() => {
     return fmtDateLocal(base);
   }
 
-  function detectAccount(text, defaultAccount) {
+  function detectAccount(text, fullNoStatusText, defaultAccount) {
     const payMethodMatch = text.match(/(?:交易方式|付款方式|支付方式|收\/?付款方式|支付渠道)\s*[:\s]\s*([^\n]{1,24})/);
     const methodZone = payMethodMatch ? payMethodMatch[1] : '';
     const checkZone = (z) => {
       if (!z) return null;
-      if (/花呗/.test(z)) return '支付宝';
+      if (/花呗|花贝/.test(z)) return '支付宝';
       if (/信用卡|贷记卡/i.test(z)) return '信用卡';
       if (/储蓄卡|借记卡/i.test(z)) return '储蓄卡';
       if (/支付宝|余额宝/i.test(z)) return '支付宝';
@@ -363,8 +369,12 @@ const SmartTextParser = (() => {
     };
     const fromMethod = checkZone(methodZone);
     if (fromMethod) return fromMethod;
-    const fromAll = checkZone(text);
-    if (fromAll) return fromAll;
+    const fromBody = checkZone(text);
+    if (fromBody) return fromBody;
+    // Check Alipay-specific payment screen UI cues before falling back to default
+    if (/(?:回首页|团购神券|交易方式|碰一下支付|支付有礼)/.test(fullNoStatusText || text)) return '支付宝';
+    const fromFull = checkZone(fullNoStatusText || '');
+    if (fromFull) return fromFull;
     if (/apple\s*pay/i.test(text)) return '信用卡';
     if (/(?:招商|工商|建设|农业|中国|交通|邮储|平安|中信|光大|民生|浦发|兴业|广发|华夏|北京|上海|宁波)银行/.test(text)) {
       return /信用卡|贷记卡/.test(text) ? '信用卡' : '储蓄卡';
@@ -372,10 +382,11 @@ const SmartTextParser = (() => {
     return defaultAccount || '微信支付';
   }
 
-  function detectSourceLabel(text) {
+  function detectSourceLabel(text, fullNoStatusText) {
+    const all = fullNoStatusText || text;
     if (/【[^】]{2,12}银行】|尾号\d{4}.*(?:消费|支出|入账|余额)/.test(text)) return '银行短信';
-    if (/微信支付|零钱通|微信转账|由财付通/.test(text)) return '微信支付';
-    if (/支付宝|花呗|余额宝|由网联|回首页|交易方式|团购神券/.test(text)) return '支付宝';
+    if (/微信支付|零钱通|微信转账|由财付通/.test(all)) return '微信支付';
+    if (/支付宝|花呗|花贝|余额宝|由网联|回首页|交易方式|团购神券|支付有礼/.test(all)) return '支付宝';
     if (/支付成功|付款成功|账单详情/.test(text)) return '支付截图';
     return '智能速记';
   }
@@ -420,7 +431,7 @@ const SmartTextParser = (() => {
       let nonSkipChecked = 0;
       for (let i = successIdx + 1; i < Math.min(lines.length, successIdx + 6); i++) {
         const ln = lines[i];
-        if (BOILERPLATE_EXACT.has(ln) && !/^[¥$€£Y羊]$/.test(ln)) continue;
+        if (BOILERPLATE_EXACT.has(stripDecorGlyphs(ln)) && !/^[¥$€£Y羊]$/.test(ln)) continue;
         const hAmt = parseHeroLineAmount(lines, i);
         if (hAmt !== null) {
           heroPaid = hAmt;
@@ -639,23 +650,25 @@ const SmartTextParser = (() => {
       if (smsAt) merchant = smsAt[1].trim();
     }
 
-    // Multi-line OCR candidate extraction (strips trailing inline prices like "幸运咖 ¥ 2.85" -> "幸运咖")
+    // Multi-line OCR candidate extraction (strips decorative icons like "♥ 支付成功" & trailing inline prices like "幸运咖 ¥ 2.85")
     const ocrCandidates = [];
     if (lines.length >= 2) {
       for (let i = 0; i < lines.length; i++) {
         if (labeledLines.has(i)) continue;
-        const rawLn = lines[i];
+        const rawLn = stripDecorGlyphs(lines[i]);
         if (!rawLn || rawLn.length < 2) continue;
         if (BOILERPLATE_EXACT.has(rawLn)) continue;
+        if (/^(?:支付成功|付款成功|交易成功|收款成功|支付完成|付款完成)(?:\s*回首页)?$/.test(rawLn)) continue;
         if (META_LINE_RE.test(rawLn) || DISCOUNT_LABEL_RE.test(rawLn)) continue;
         if (PURE_AMT_LINE_RE.test(rawLn)) continue;
         if (/^【[^】]{2,12}银行】/.test(rawLn)) continue;
         if (/^\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}/.test(rawLn)) continue;
         if (/^(?:点击|查看|立即|使用|已优惠|满\d|减\d|可享|本服务由|下笔|最高|另得)/.test(rawLn)) continue;
-        const ln = cleanMerchantCandidate(rawLn);
+        const ln = stripDecorGlyphs(cleanMerchantCandidate(rawLn));
         if (!ln || ln.length < 2) continue;
-        if (BOILERPLATE_EXACT.has(ln) || META_LINE_RE.test(ln)) continue;
-        if (/^[\d\s.,:%/\\!！|丨\-+¥$€£]+$/.test(ln)) continue;
+        if (BOILERPLATE_EXACT.has(ln) || META_LINE_RE.test(ln) || DISCOUNT_LABEL_RE.test(ln)) continue;
+        if (/^(?:支付成功|付款成功|交易成功|收款成功|支付完成|付款完成)(?:\s*回首页)?$/.test(ln)) continue;
+        if (/^[\d\s.,:%/\\!！|丨\-+¥$€£♥♡✓✔]+$/.test(ln)) continue;
         ocrCandidates.push(ln);
       }
     }
@@ -699,7 +712,9 @@ const SmartTextParser = (() => {
     const normalized = normalizeText(rawText);
     if (!normalized) return { ok: false, error: '剪贴板为空，请先复制支付文字或敲两下背面截屏识别' };
     const rawLines = normalized.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-    const lines = stripPromoTail(stripStatusBarLines(rawLines));
+    const noStatusLines = stripStatusBarLines(rawLines);
+    const fullNoStatusText = noStatusLines.join('\n');
+    const lines = stripPromoTail(noStatusLines);
     const bodyText = lines.join('\n');
     if (!bodyText) return { ok: false, error: '未识别到有效账单内容' };
 
@@ -708,8 +723,8 @@ const SmartTextParser = (() => {
 
     const type = detectType(bodyText, amtInfo.sign);
     const date = extractDate(bodyText, opts.now);
-    const account = detectAccount(bodyText, opts.defaultAccount);
-    const sourceLabel = detectSourceLabel(bodyText);
+    const account = detectAccount(bodyText, fullNoStatusText, opts.defaultAccount);
+    const sourceLabel = detectSourceLabel(bodyText, fullNoStatusText);
     const note = extractNote(lines, bodyText, amtInfo);
 
     const cls = BillImporter.classify({
