@@ -1,0 +1,585 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>钱去哪了 · 喵记账</title>
+  <meta name="description" content="森系暖阳清新绿小猫风格零依赖离线记账 PWA，支持微信与支付宝原始账单智能分类导入。" />
+  <meta name="theme-color" content="#edf8f1" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#14261c" media="(prefers-color-scheme: dark)" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="钱去哪了" />
+  <meta name="format-detection" content="telephone=no" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon-180.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon-180.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="icon" type="image/png" sizes="512x512" href="./icons/icon-512.png" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body class="m-0 p-0">
+  <div id="app" class="sunny-cat-shell">
+    <div class="pwa-container max-w-5xl mx-auto px-3 sm:px-6 pt-4 pb-24 md:pb-10 space-y-4">
+
+      <!-- Header -->
+      <header class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b" style="border-color:var(--cat-border);">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div class="w-10 h-10 rounded-2xl overflow-hidden shrink-0 border shadow-sm" style="border-color:var(--cat-border);">
+            <img id="brand-avatar-img" src="./assets/kitty-avatar.webp" alt="阳光雏菊小猫头像" width="40" height="40" class="w-full h-full object-cover block" />
+          </div>
+          <div class="min-w-0">
+            <h1 class="text-base sm:text-lg font-semibold tracking-tight truncate leading-snug">钱去哪了 · 喵记账</h1>
+            <p class="text-xs text-[var(--muted-foreground)] truncate">森系小猫记账本 · 微信/支付宝导入</p>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <div class="inline-flex items-center rounded-full p-0.5 border shadow-sm" style="background:var(--cat-card); border-color:var(--cat-border);">
+            <button id="btn-prev-month" type="button" aria-label="上个月"
+              class="w-7 h-7 rounded-full flex items-center justify-center text-[var(--muted-foreground)] surface-hover">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
+            </button>
+            <button id="btn-current-month" type="button" title="回到本月"
+              class="px-2.5 h-7 text-xs sm:text-sm font-semibold tabular-nums whitespace-nowrap">2026年12月</button>
+            <button id="btn-next-month" type="button" aria-label="下个月"
+              class="w-7 h-7 rounded-full flex items-center justify-center text-[var(--muted-foreground)] surface-hover">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+            </button>
+          </div>
+
+          <button id="btn-open-add" type="button"
+            class="hidden md:inline-flex h-9 px-4 rounded-full btn-cat-primary transition items-center gap-1.5 text-sm font-semibold">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+            <span>记一笔</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Demo Banner -->
+      <div id="demo-banner" class="hidden banner-soft border rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+        <span>当前预置了示例账单方便体验效果。你可以直接去「微信/支付宝导入」上传账单，或清空示例开始记账喵～</span>
+        <div class="flex items-center gap-2 shrink-0">
+          <button id="btn-banner-import" type="button" class="px-3 py-1.5 rounded-full btn-cat-secondary font-medium">去导入账单</button>
+          <button id="btn-clear-demo" type="button" class="px-3 py-1.5 rounded-full btn-cat-primary font-medium">清空示例</button>
+        </div>
+      </div>
+
+      <!-- Desktop Tabs -->
+      <nav aria-label="主视图切换" class="hidden md:flex items-center justify-between border-b" style="border-color:var(--cat-border);">
+        <div class="flex items-center gap-1" role="tablist">
+          <button type="button" data-tab="overview" class="nav-tab px-3.5 py-2.5 text-sm font-medium border-b-2 transition">概览与流向</button>
+          <button type="button" data-tab="ledger" class="nav-tab px-3.5 py-2.5 text-sm font-medium border-b-2 transition">
+            账单明细 <span id="badge-ledger-count" class="ml-1 px-1.5 py-0.5 rounded-full text-xs surface-subtle text-[var(--muted-foreground)] tabular-nums">0</span>
+          </button>
+          <button type="button" data-tab="import" class="nav-tab px-3.5 py-2.5 text-sm font-medium border-b-2 transition">微信/支付宝导入</button>
+          <button type="button" data-tab="budget" class="nav-tab px-3.5 py-2.5 text-sm font-medium border-b-2 transition">预算与设置</button>
+        </div>
+        <div class="text-xs text-[var(--muted-foreground)] pb-1">按 <kbd class="px-1.5 py-0.5 rounded-md border font-mono text-xs" style="background:var(--cat-card); border-color:var(--cat-border);">N</kbd> 快速记一笔</div>
+      </nav>
+
+      <!-- ==================== VIEW 1: OVERVIEW ==================== -->
+      <main id="view-overview" class="space-y-4">
+        <!-- Full-Bleed Sunlit Daisy-Meadow Kitten Hero Card -->
+        <section id="kitty-steward" class="kitty-hero" aria-label="本月支出与小猫管家" title="轻点小猫听一句提醒">
+          <img id="kitty-hero-img" src="./assets/kitty-cover.webp" alt="阳光草地雏菊小猫封面" class="kitty-hero-img" />
+          <div class="kitty-hero-scrim" aria-hidden="true"></div>
+          <div class="relative z-10 p-4 sm:p-6 w-[66%] sm:w-[58%] min-w-[215px] flex flex-col justify-between gap-2.5 text-[#fcfef9]">
+            <div class="hero-pill">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <circle cx="12" cy="5.5" r="2.6" fill="#fffdf6"/>
+                <circle cx="17.5" cy="9.2" r="2.6" fill="#fffdf6"/>
+                <circle cx="15.5" cy="15.8" r="2.6" fill="#fffdf6"/>
+                <circle cx="8.5" cy="15.8" r="2.6" fill="#fffdf6"/>
+                <circle cx="6.5" cy="9.2" r="2.6" fill="#fffdf6"/>
+                <circle cx="12" cy="11.2" r="2.8" fill="#f7c95c"/>
+              </svg>
+              <span id="kitty-mood-badge" class="truncate">阳光小猫 · 预算宽裕</span>
+            </div>
+
+            <div class="space-y-1">
+              <div class="flex items-center gap-2 flex-wrap text-xs" style="color:rgba(246,252,246,0.86);">
+                <span>本月总支出</span>
+                <span id="kpi-exp-delta" class="px-2 py-0.5 rounded-full tabular-nums font-semibold" style="background:rgba(255,253,245,0.22); color:#fffdf6;">--</span>
+              </div>
+              <div id="kpi-expense" class="text-3xl sm:text-4xl font-bold tracking-tight tabular-nums leading-tight" style="color:#ffffff; text-shadow:0 2px 10px rgba(15,36,24,0.28);">¥0.00</div>
+              <div id="kpi-exp-sub" class="text-xs tabular-nums" style="color:rgba(245,252,246,0.88);">日均 ¥0.00 · 共 0 笔</div>
+            </div>
+
+            <p id="kitty-speech-text" class="hero-whisper m-0">小猫晒着太阳帮你看着钱包喵～</p>
+          </div>
+        </section>
+
+        <!-- Secondary 2-Card Strip (Budget & Balance) -->
+        <section class="grid grid-cols-1 sm:grid-cols-2 gap-3.5" aria-label="预算与结余">
+          <div class="cat-card p-4 flex flex-col justify-between gap-2">
+            <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+              <span>月度预算剩余</span>
+              <button id="btn-quick-budget" type="button" class="font-semibold hover:underline" style="color:var(--cat-link);">调整预算</button>
+            </div>
+            <div id="kpi-budget-left" class="text-2xl font-bold tracking-tight tabular-nums">¥0.00</div>
+            <div class="space-y-1.5">
+              <div class="w-full h-2 rounded-full surface-subtle overflow-hidden"><div id="kpi-budget-bar" class="h-full rounded-full transition-all" style="width:0%"></div></div>
+              <div id="kpi-budget-sub" class="text-xs text-[var(--muted-foreground)] tabular-nums flex justify-between"></div>
+            </div>
+          </div>
+
+          <div class="cat-card p-4 flex flex-col justify-between gap-2">
+            <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+              <span>本月结余</span>
+              <span id="kpi-savings-rate" class="px-2.5 py-0.5 rounded-full surface-subtle tabular-nums font-medium">结余率 --</span>
+            </div>
+            <div id="kpi-balance" class="text-2xl font-bold tracking-tight tabular-nums">¥0.00</div>
+            <div id="kpi-inc-sub" class="text-xs text-[var(--muted-foreground)] tabular-nums">本月收入 ¥0.00 · 共 0 笔</div>
+          </div>
+        </section>
+
+        <!-- Inline Quick Add -->
+        <section class="cat-card p-3.5" aria-label="快速记一笔">
+          <form id="quick-add-form" class="flex flex-col sm:flex-row sm:items-center gap-2.5">
+            <div class="flex items-center gap-2 shrink-0">
+              <div class="inline-flex rounded-full border p-0.5 text-xs font-semibold" style="background:var(--cat-subtle); border-color:var(--cat-border);">
+                <button type="button" data-type="expense" class="qa-type-btn px-3 py-1 rounded-full transition">支出</button>
+                <button type="button" data-type="income" class="qa-type-btn px-3 py-1 rounded-full transition">收入</button>
+              </div>
+              <div class="relative flex-1 sm:w-32">
+                <span id="qa-currency-symbol" class="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-[var(--muted-foreground)] font-semibold">¥</span>
+                <input id="qa-amount" type="number" inputmode="decimal" step="0.01" min="0.01" required placeholder="金额"
+                  class="app-input w-full h-9 pl-7 pr-2.5 rounded-xl text-sm font-semibold tabular-nums" />
+              </div>
+            </div>
+            <div class="grid grid-cols-2 sm:flex sm:flex-1 items-center gap-2 min-w-0">
+              <select id="qa-category" aria-label="选择分类" class="app-input h-9 px-2.5 rounded-xl text-xs sm:text-sm sm:w-32 shrink-0"></select>
+              <input id="qa-note" type="text" maxlength="60" placeholder="输入商户自动归类（如：瑞幸、滴滴、盒马）"
+                class="app-input h-9 px-3 rounded-xl text-xs sm:text-sm flex-1 min-w-0" />
+            </div>
+            <button type="submit" class="h-9 px-4 rounded-full btn-cat-primary text-xs sm:text-sm font-semibold shrink-0">快速记入</button>
+          </form>
+        </section>
+
+        <!-- Analytics Grid -->
+        <section class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div class="lg:col-span-7 cat-card p-4 sm:p-5 flex flex-col gap-4 min-w-0">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 class="text-sm sm:text-base font-semibold">钱都花在哪了</h2>
+                <p class="text-xs text-[var(--muted-foreground)]">点击任意分类展开具体账单</p>
+              </div>
+              <div class="inline-flex rounded-full border p-0.5 text-xs" style="background:var(--cat-subtle); border-color:var(--cat-border);">
+                <button type="button" data-btype="expense" class="breakdown-type-btn px-3 py-1 rounded-full font-semibold transition">支出构成</button>
+                <button type="button" data-btype="income" class="breakdown-type-btn px-3 py-1 rounded-full font-semibold transition">收入来源</button>
+              </div>
+            </div>
+            <div class="flex flex-col sm:flex-row items-center sm:items-start gap-5">
+              <div class="relative w-[196px] h-[196px] shrink-0 mx-auto sm:mx-0">
+                <svg id="donut-svg" width="196" height="196" viewBox="0 0 196 196" class="block" role="img" aria-label="收支分类占比"></svg>
+                <div class="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none px-5">
+                  <span id="donut-center-label" class="text-xs text-[var(--muted-foreground)] truncate max-w-full">本月支出</span>
+                  <span id="donut-center-amount" class="text-base font-bold tabular-nums mt-0.5 truncate max-w-full">¥0</span>
+                  <span id="donut-center-pct" class="text-xs text-[var(--muted-foreground)] tabular-nums mt-0.5"></span>
+                </div>
+              </div>
+              <div id="category-rank-list" class="flex-1 w-full min-w-0 space-y-2"></div>
+            </div>
+            <div id="category-drilldown" class="hidden pt-3 border-t space-y-2.5" style="border-color:var(--cat-divider);">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span id="drilldown-dot" class="w-2.5 h-2.5 rounded-full shrink-0"></span>
+                  <h3 id="drilldown-title" class="text-xs sm:text-sm font-semibold truncate"></h3>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                  <button id="btn-drilldown-ledger" type="button" class="text-xs font-medium hover:underline" style="color:var(--cat-link);">在明细查看</button>
+                  <button id="btn-drilldown-close" type="button" class="text-xs px-2.5 py-0.5 rounded-full surface-subtle text-[var(--muted-foreground)]">收起</button>
+                </div>
+              </div>
+              <div id="drilldown-items" class="space-y-1.5"></div>
+            </div>
+          </div>
+
+          <div class="lg:col-span-5 cat-card p-4 sm:p-5 flex flex-col justify-between gap-4 min-w-0">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 class="text-sm sm:text-base font-semibold">消费节奏</h2>
+                <p id="trend-subtitle" class="text-xs text-[var(--muted-foreground)]">每日支出与日均参考线</p>
+              </div>
+              <div class="inline-flex rounded-full border p-0.5 text-xs" style="background:var(--cat-subtle); border-color:var(--cat-border);">
+                <button type="button" data-tmode="daily" class="trend-mode-btn px-3 py-1 rounded-full font-semibold transition">本月每日</button>
+                <button type="button" data-tmode="monthly" class="trend-mode-btn px-3 py-1 rounded-full font-semibold transition">近6个月</button>
+              </div>
+            </div>
+            <div class="relative w-full">
+              <div class="w-full overflow-x-auto">
+                <div id="trend-chart-wrap" class="min-w-[300px]"><svg id="trend-svg" class="block"></svg></div>
+              </div>
+              <div id="trend-tooltip" class="hidden pointer-events-none absolute top-1 left-12 z-10 px-2.5 py-1.5 rounded-xl border shadow-md text-xs space-y-0.5" style="background:var(--cat-card); border-color:var(--cat-border);"></div>
+            </div>
+            <div class="pt-3 border-t space-y-2" style="border-color:var(--cat-divider);">
+              <div class="flex items-center justify-between text-xs">
+                <span class="font-semibold">支付渠道分布（微信/支付宝/卡）</span>
+                <span id="channel-total-hint" class="text-[var(--muted-foreground)] tabular-nums"></span>
+              </div>
+              <div id="channel-bar" class="w-full h-2 rounded-full surface-subtle overflow-hidden flex gap-0.5"></div>
+              <div id="channel-legend" class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--muted-foreground)]"></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="cat-card p-4 sm:p-5 space-y-3">
+          <div>
+            <h2 class="text-sm sm:text-base font-semibold">小猫消费洞察</h2>
+            <p class="text-xs text-[var(--muted-foreground)]">自动识别本月最大资金流向、零碎小额消费与月底预测</p>
+          </div>
+          <div id="insights-grid" class="grid grid-cols-1 md:grid-cols-3 gap-3"></div>
+        </section>
+
+        <section class="cat-card p-4 sm:p-5 space-y-3">
+          <div class="flex items-center justify-between">
+            <h2 class="text-sm sm:text-base font-semibold">最近记录</h2>
+            <button id="btn-view-all-ledger" type="button" class="text-xs font-semibold hover:underline" style="color:var(--cat-link);">查看全部明细 →</button>
+          </div>
+          <div id="recent-list" class="divide-y" style="border-color:var(--cat-divider);"></div>
+        </section>
+      </main>
+
+      <!-- ==================== VIEW 2: LEDGER ==================== -->
+      <section id="view-ledger" class="hidden space-y-3.5">
+        <div class="cat-card p-3.5 space-y-3">
+          <div class="flex items-center gap-2">
+            <input id="ledger-search" type="search" placeholder="搜索商户、备注、分类（如：瑞幸、美团、打车）"
+              class="app-input flex-1 h-9 px-3 rounded-xl text-xs sm:text-sm min-w-0" />
+            <button id="btn-toggle-filters" type="button" class="sm:hidden h-9 px-3 rounded-full btn-cat-secondary text-xs font-semibold shrink-0">筛选</button>
+            <button id="btn-ledger-reset" type="button" class="hidden h-9 px-2.5 text-xs font-semibold hover:underline shrink-0" style="color:var(--cat-link);">重置</button>
+          </div>
+          <div id="ledger-filter-row" class="hidden sm:grid grid-cols-2 sm:grid-cols-5 gap-2">
+            <select id="filter-scope" class="app-input h-8 px-2.5 rounded-xl text-xs"><option value="month">仅当前月份</option><option value="all">全部历史</option></select>
+            <select id="filter-type" class="app-input h-8 px-2.5 rounded-xl text-xs"><option value="all">全部类型</option><option value="expense">仅看支出</option><option value="income">仅看收入</option></select>
+            <select id="filter-category" class="app-input h-8 px-2.5 rounded-xl text-xs"></select>
+            <select id="filter-account" class="app-input h-8 px-2.5 rounded-xl text-xs"></select>
+            <select id="filter-sort" class="app-input h-8 px-2.5 rounded-xl text-xs col-span-2 sm:col-span-1">
+              <option value="date_desc">日期：最新优先</option>
+              <option value="amount_desc">金额：从高到低</option>
+              <option value="amount_asc">金额：从低到高</option>
+              <option value="date_asc">日期：最早优先</option>
+            </select>
+          </div>
+          <div id="ledger-summary-bar" class="pt-2.5 border-t flex flex-wrap justify-between gap-2 text-xs text-[var(--muted-foreground)] tabular-nums" style="border-color:var(--cat-divider);"></div>
+        </div>
+        <div id="ledger-groups" class="space-y-3"></div>
+      </section>
+
+      <!-- ==================== VIEW 3: WECHAT / ALIPAY IMPORT HUB ==================== -->
+      <section id="view-import" class="hidden space-y-4">
+        <div class="cat-card p-4 sm:p-5 space-y-3.5">
+          <div>
+            <h2 class="text-sm sm:text-base font-semibold">微信 / 支付宝原始账单智能导入</h2>
+            <p class="text-xs text-[var(--muted-foreground)]">100% 本地离线解析，不上传服务器；自动解码支付宝 GBK、微信 XLSX、过滤不计收支与重复账单</p>
+          </div>
+
+          <label id="import-dropzone" for="bill-file-input" class="dropzone rounded-2xl p-6 flex flex-col items-center text-center gap-2.5 cursor-pointer">
+            <div class="w-11 h-11 rounded-2xl primary-soft flex items-center justify-center">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+            </div>
+            <div class="text-sm font-semibold">点击选择账单文件，或拖拽到此处</div>
+            <div class="text-xs text-[var(--muted-foreground)]">支持微信支付（.csv / .xlsx）、支付宝（.csv 自动解码 GB18030）、通用账单 CSV</div>
+            <div class="flex flex-wrap justify-center gap-2 pt-1">
+              <span class="text-xs px-2.5 py-0.5 rounded-full success-soft font-semibold">微信 CSV / XLSX</span>
+              <span class="text-xs px-2.5 py-0.5 rounded-full primary-soft font-semibold">支付宝 GBK 防乱码</span>
+              <span class="text-xs px-2.5 py-0.5 rounded-full surface-subtle text-[var(--muted-foreground)] font-semibold">单号自动去重</span>
+            </div>
+            <input id="bill-file-input" type="file" accept=".csv,.xlsx,.txt,text/csv,text/plain,text/comma-separated-values,application/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" class="hidden" />
+          </label>
+
+          <details class="rounded-2xl border px-3.5 py-2.5 text-xs" style="background:var(--cat-subtle); border-color:var(--cat-border);">
+            <summary class="cursor-pointer font-semibold flex items-center justify-between">
+              <span>如何在 iPhone 导出微信 / 支付宝原始账单？</span>
+              <span class="text-[var(--muted-foreground)]">展开步骤 ▾</span>
+            </summary>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3 pt-3 border-t text-[var(--muted-foreground)] leading-relaxed" style="border-color:var(--cat-border);">
+              <div>
+                <div class="font-semibold text-[var(--foreground)] mb-1">微信支付</div>
+                <ol class="list-decimal pl-4 space-y-1">
+                  <li>我 → 服务 → 钱包 → 右上角「账单」</li>
+                  <li>右上角「常见问题」→「下载账单」→「用于个人对账」</li>
+                  <li>发送到邮箱后存到 iPhone「文件」解压，上传里面的 <code>.csv</code> 或 <code>.xlsx</code></li>
+                </ol>
+              </div>
+              <div>
+                <div class="font-semibold text-[var(--foreground)] mb-1">支付宝</div>
+                <ol class="list-decimal pl-4 space-y-1">
+                  <li>我的 → 账单 → 右上角「…」→「开具交易流水证明」</li>
+                  <li>选择「用于个人对账」并发送到邮箱</li>
+                  <li>把解压出的 <code>.csv</code> 存到「文件」，直接上传即可自动解码中文</li>
+                </ol>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <!-- Preview Panel -->
+        <div id="import-preview-card" class="hidden cat-card p-4 sm:p-5 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div class="flex flex-wrap items-center gap-2">
+                <h3 class="text-sm sm:text-base font-semibold">导入预览与分类核对</h3>
+                <span id="preview-platform-badge" class="text-xs px-2.5 py-0.5 rounded-full primary-soft font-semibold"></span>
+                <span id="preview-encoding-badge" class="text-xs px-2.5 py-0.5 rounded-full surface-subtle text-[var(--muted-foreground)]"></span>
+              </div>
+              <p id="preview-filename" class="text-xs text-[var(--muted-foreground)] mt-0.5"></p>
+            </div>
+            <button id="btn-cancel-preview" type="button" class="h-8 px-3 rounded-full btn-cat-secondary text-xs font-semibold">重新选文件</button>
+          </div>
+
+          <div id="preview-stats" class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 tabular-nums"></div>
+
+          <details id="preview-skipped-box" class="hidden rounded-2xl border px-3.5 py-2.5 text-xs" style="background:var(--cat-subtle); border-color:var(--cat-border);">
+            <summary class="cursor-pointer font-medium flex items-center justify-between gap-2">
+              <span id="preview-skipped-summary"></span>
+              <span class="text-[var(--muted-foreground)] shrink-0">查看明细 ▾</span>
+            </summary>
+            <div id="preview-skipped-list" class="mt-2.5 pt-2 border-t max-h-44 overflow-y-auto space-y-1.5" style="border-color:var(--cat-border);"></div>
+          </details>
+
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="inline-flex rounded-full border p-0.5 text-xs overflow-x-auto" style="background:var(--cat-subtle); border-color:var(--cat-border);">
+              <button type="button" data-pfilter="all" class="preview-filter-btn px-2.5 py-1 rounded-full font-semibold">全部待导入</button>
+              <button type="button" data-pfilter="low" class="preview-filter-btn px-2.5 py-1 rounded-full font-semibold">待确认分类</button>
+              <button type="button" data-pfilter="expense" class="preview-filter-btn px-2.5 py-1 rounded-full font-semibold">仅支出</button>
+              <button type="button" data-pfilter="income" class="preview-filter-btn px-2.5 py-1 rounded-full font-semibold">仅收入</button>
+            </div>
+            <label class="inline-flex items-center gap-1.5 text-xs text-[var(--muted-foreground)] cursor-pointer">
+              <input id="chk-learn-rules" type="checkbox" checked />
+              <span>记住手动修改的商户分类规则</span>
+            </label>
+          </div>
+
+          <div id="preview-rows" class="space-y-2 max-h-[420px] overflow-y-auto pr-0.5"></div>
+
+          <div class="pt-3 border-t flex flex-wrap items-center justify-between gap-2" style="border-color:var(--cat-divider);">
+            <span id="preview-commit-summary" class="text-xs text-[var(--muted-foreground)] tabular-nums"></span>
+            <button id="btn-confirm-import" type="button" class="h-9 px-4 rounded-full btn-cat-primary text-xs sm:text-sm font-semibold">确认导入</button>
+          </div>
+        </div>
+
+        <!-- Custom Rules -->
+        <div class="cat-card p-4 sm:p-5 space-y-3">
+          <div>
+            <h3 class="text-sm sm:text-base font-semibold">自定义商户自动分类规则</h3>
+            <p class="text-xs text-[var(--muted-foreground)]">账单商户或备注匹配关键词时自动归类（优先级高于内置规则）</p>
+          </div>
+          <form id="add-rule-form" class="flex flex-col sm:flex-row gap-2">
+            <input id="rule-keyword" type="text" required maxlength="30" placeholder="输入关键词（如：楼下早餐、公司食堂）"
+              class="app-input h-9 px-3 rounded-xl text-xs sm:text-sm flex-1 min-w-0" />
+            <div class="flex items-center gap-2">
+              <select id="rule-type" class="app-input h-9 px-2.5 rounded-xl text-xs w-20"><option value="expense">支出</option><option value="income">收入</option></select>
+              <select id="rule-category" class="app-input h-9 px-2.5 rounded-xl text-xs flex-1 sm:w-32"></select>
+              <button type="submit" class="h-9 px-3.5 rounded-full btn-cat-secondary text-xs font-semibold shrink-0">添加规则</button>
+            </div>
+          </form>
+          <div id="custom-rules-list" class="flex flex-wrap gap-2"></div>
+        </div>
+
+        <!-- Backup -->
+        <div class="cat-card p-4 sm:p-5 space-y-3">
+          <div>
+            <h3 class="text-sm sm:text-base font-semibold">导出与备份</h3>
+            <p class="text-xs text-[var(--muted-foreground)]">所有账单仅存于本机浏览器，建议定期导出 Excel 可读的 CSV 或完整 JSON 备份</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button id="btn-export-csv" type="button" class="h-8 px-3.5 rounded-full btn-cat-primary text-xs font-semibold">导出全部 CSV</button>
+            <button id="btn-export-month-csv" type="button" class="h-8 px-3.5 rounded-full btn-cat-secondary text-xs font-semibold">导出本月 CSV</button>
+            <button id="btn-export-json" type="button" class="h-8 px-3.5 rounded-full btn-cat-secondary text-xs font-semibold">下载 JSON 备份</button>
+            <label class="h-8 px-3.5 rounded-full btn-cat-secondary text-xs font-semibold inline-flex items-center cursor-pointer">
+              <span>从 JSON 恢复</span>
+              <input id="input-import-json" type="file" accept=".json,application/json" class="hidden" />
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 4: BUDGET & SETTINGS ==================== -->
+      <section id="view-budget" class="hidden space-y-4">
+        <div class="cat-card p-4 sm:p-5 space-y-3.5">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-sm sm:text-base font-semibold">月度总预算</h2>
+              <p class="text-xs text-[var(--muted-foreground)]">设置每月支出红线，小猫会实时帮你盯紧预算</p>
+            </div>
+            <form id="monthly-budget-form" class="flex items-center gap-2">
+              <div class="relative w-32">
+                <span id="budget-currency-symbol" class="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-[var(--muted-foreground)]">¥</span>
+                <input id="input-monthly-budget" type="number" inputmode="decimal" step="100" min="0" placeholder="月预算"
+                  class="app-input w-full h-9 pl-7 pr-2.5 rounded-xl text-sm font-semibold tabular-nums" />
+              </div>
+              <button type="submit" class="h-9 px-4 rounded-full btn-cat-primary text-xs font-semibold">保存</button>
+            </form>
+          </div>
+          <div id="budget-overview-detail" class="space-y-2"></div>
+        </div>
+
+        <div class="cat-card p-4 sm:p-5 space-y-3">
+          <div>
+            <h3 class="text-sm sm:text-base font-semibold">分类预算限额</h3>
+            <p class="text-xs text-[var(--muted-foreground)]">为容易超支的分类单独设限，留空或 0 表示不限制</p>
+          </div>
+          <div id="category-budget-list" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+        </div>
+
+        <div class="cat-card p-4 sm:p-5 space-y-3">
+          <div>
+            <h3 class="text-sm sm:text-base font-semibold">自定义分类</h3>
+            <p class="text-xs text-[var(--muted-foreground)]">新增专属收支分类（如：猫粮罐头、咖啡、旅行）</p>
+          </div>
+          <form id="add-category-form" class="flex flex-col sm:flex-row gap-2">
+            <select id="new-cat-type" class="app-input h-9 px-2.5 rounded-xl text-xs sm:w-28"><option value="expense">支出分类</option><option value="income">收入分类</option></select>
+            <input id="new-cat-name" type="text" maxlength="12" required placeholder="输入分类名称" class="app-input h-9 px-3 rounded-xl text-xs sm:text-sm flex-1 min-w-0" />
+            <select id="new-cat-color" class="app-input h-9 px-2.5 rounded-xl text-xs sm:w-28">
+              <option value="--cat-c1">清新叶绿</option><option value="--cat-c2">薄荷青绿</option><option value="--cat-c3">暖阳蜜杏</option>
+              <option value="--cat-c4">樱花粉红</option><option value="--cat-c5">晴空浅蓝</option><option value="--cat-c6">嫩芽草绿</option>
+            </select>
+            <button type="submit" class="h-9 px-4 rounded-full btn-cat-secondary text-xs font-semibold shrink-0">添加</button>
+          </form>
+          <div id="custom-categories-list" class="flex flex-wrap gap-2"></div>
+        </div>
+
+        <div class="cat-card p-4 sm:p-5 space-y-3.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div class="text-sm font-semibold">自定义猫咪封面</div>
+              <div class="text-xs text-[var(--muted-foreground)]">可以换成你自己相册里的猫咪美照，仅保存在本地</div>
+            </div>
+            <div class="flex items-center gap-2">
+              <label class="h-8 px-3.5 rounded-full btn-cat-secondary text-xs font-semibold inline-flex items-center cursor-pointer">
+                <span>换一张照片</span>
+                <input id="input-custom-cover" type="file" accept="image/*" class="hidden" />
+              </label>
+              <button id="btn-reset-cover" type="button" class="hidden h-8 px-3 rounded-full btn-cat-secondary text-xs font-semibold">恢复默认</button>
+            </div>
+          </div>
+
+          <div class="pt-3 border-t flex items-center justify-between gap-3" style="border-color:var(--cat-divider);">
+            <div>
+              <div class="text-sm font-semibold">显示币种</div>
+              <div class="text-xs text-[var(--muted-foreground)]">切换金额货币符号</div>
+            </div>
+            <select id="setting-currency" class="app-input h-9 px-3 rounded-xl text-xs sm:text-sm">
+              <option value="¥">¥ 人民币 (CNY)</option><option value="$">$ 美元 (USD)</option><option value="HK$">HK$ 港币 (HKD)</option>
+              <option value="NT$">NT$ 新台币 (TWD)</option><option value="€">€ 欧元 (EUR)</option><option value="£">£ 英镑 (GBP)</option>
+            </select>
+          </div>
+
+          <div class="pt-3 border-t flex flex-wrap items-center justify-between gap-2" style="border-color:var(--cat-divider);">
+            <div>
+              <div class="text-sm font-semibold">离线 PWA 与桌面安装</div>
+              <div class="text-xs text-[var(--muted-foreground)]">iPhone Safari 点底部分享按钮 →「添加到主屏幕」，即可离线像原生 App 一样记账</div>
+            </div>
+            <span id="pwa-offline-status" class="text-xs px-2.5 py-1 rounded-full surface-subtle text-[var(--muted-foreground)] font-semibold shrink-0">检查缓存中…</span>
+          </div>
+
+          <div class="pt-3 border-t flex flex-wrap items-center justify-between gap-2" style="border-color:var(--cat-divider);">
+            <div class="text-xs text-[var(--muted-foreground)]">随时重载示例账单或清空全部记录</div>
+            <div class="flex items-center gap-2">
+              <button id="btn-load-demo" type="button" class="h-8 px-3.5 rounded-full btn-cat-secondary text-xs font-semibold">载入示例</button>
+              <button id="btn-clear-all" type="button" class="h-8 px-3.5 rounded-full error-soft text-xs font-semibold">清空全部</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Mobile Bottom Tab Bar with Cat-Ear Green FAB -->
+    <nav aria-label="移动端底部导航" class="pwa-bottom-bar md:hidden fixed bottom-0 left-0 right-0 z-30 glass-bar px-2 py-1.5 grid grid-cols-5 items-center">
+      <button type="button" data-tab="overview" class="mob-tab flex flex-col items-center justify-center gap-0.5 py-1 text-xs font-medium">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.21 15.89A10 10 0 1 1 8 2.83"></path><path d="M22 12A10 10 0 0 0 12 2v10z"></path></svg>
+        <span>流向</span>
+      </button>
+      <button type="button" data-tab="ledger" class="mob-tab flex flex-col items-center justify-center gap-0.5 py-1 text-xs font-medium">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>
+        <span>明细</span>
+      </button>
+      <div class="flex justify-center">
+        <button id="btn-mobile-add" type="button" aria-label="记一笔" class="cat-ear-fab active:scale-95 transition">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+        </button>
+      </div>
+      <button type="button" data-tab="import" class="mob-tab flex flex-col items-center justify-center gap-0.5 py-1 text-xs font-medium">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+        <span>导入</span>
+      </button>
+      <button type="button" data-tab="budget" class="mob-tab flex flex-col items-center justify-center gap-0.5 py-1 text-xs font-medium">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+        <span>预算</span>
+      </button>
+    </nav>
+
+    <!-- Add/Edit Sheet Modal -->
+    <div id="tx-modal" class="hidden fixed inset-0 z-50 modal-backdrop flex items-end sm:items-center justify-center p-0 sm:p-4" role="dialog" aria-modal="true" aria-labelledby="tx-modal-title">
+      <div class="pwa-modal-sheet w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-xl max-h-[92vh] overflow-y-auto border" style="background:var(--cat-card); border-color:var(--cat-border);">
+        <div class="flex items-center justify-between">
+          <h2 id="tx-modal-title" class="text-base font-bold">记一笔</h2>
+          <button id="btn-close-tx-modal" type="button" aria-label="关闭" class="w-8 h-8 rounded-full flex items-center justify-center text-[var(--muted-foreground)] surface-subtle">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
+        </div>
+        <form id="tx-form" class="space-y-4">
+          <input type="hidden" id="tx-edit-id" value="" />
+          <div class="grid grid-cols-2 gap-1.5 p-1 rounded-full border" style="background:var(--cat-subtle); border-color:var(--cat-border);">
+            <button type="button" data-mtype="expense" class="modal-type-btn py-2 rounded-full text-sm font-semibold transition">支出</button>
+            <button type="button" data-mtype="income" class="modal-type-btn py-2 rounded-full text-sm font-semibold transition">收入</button>
+          </div>
+          <div class="space-y-1.5">
+            <label for="tx-amount" class="block text-xs font-medium text-[var(--muted-foreground)]">金额</label>
+            <div class="relative">
+              <span id="modal-currency-symbol" class="absolute left-3.5 top-1/2 -translate-y-1/2 text-lg font-bold text-[var(--muted-foreground)]">¥</span>
+              <input id="tx-amount" type="number" inputmode="decimal" step="0.01" min="0.01" required placeholder="0.00"
+                class="app-input w-full h-12 pl-9 pr-4 rounded-2xl text-xl font-bold tabular-nums" />
+            </div>
+            <div class="flex flex-wrap gap-1.5 pt-0.5">
+              <button type="button" data-quick-amt="15" class="quick-amt-btn px-3 py-1 rounded-full text-xs btn-cat-secondary tabular-nums">15</button>
+              <button type="button" data-quick-amt="35" class="quick-amt-btn px-3 py-1 rounded-full text-xs btn-cat-secondary tabular-nums">35</button>
+              <button type="button" data-quick-amt="50" class="quick-amt-btn px-3 py-1 rounded-full text-xs btn-cat-secondary tabular-nums">50</button>
+              <button type="button" data-quick-amt="100" class="quick-amt-btn px-3 py-1 rounded-full text-xs btn-cat-secondary tabular-nums">100</button>
+              <button type="button" data-quick-amt="200" class="quick-amt-btn px-3 py-1 rounded-full text-xs btn-cat-secondary tabular-nums">200</button>
+            </div>
+          </div>
+          <div class="space-y-1.5">
+            <span class="block text-xs font-medium text-[var(--muted-foreground)]">选择分类</span>
+            <div id="modal-category-grid" class="grid grid-cols-3 gap-2"></div>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div class="space-y-1">
+              <label for="tx-date" class="block text-xs font-medium text-[var(--muted-foreground)]">日期</label>
+              <input id="tx-date" type="date" required class="app-input w-full h-9 px-2.5 rounded-xl text-xs sm:text-sm tabular-nums" />
+            </div>
+            <div class="space-y-1">
+              <label for="tx-account" class="block text-xs font-medium text-[var(--muted-foreground)]">支付渠道</label>
+              <select id="tx-account" class="app-input w-full h-9 px-2.5 rounded-xl text-xs sm:text-sm">
+                <option value="微信支付">微信支付</option><option value="支付宝">支付宝</option><option value="信用卡">信用卡</option><option value="储蓄卡">储蓄卡</option><option value="现金">现金</option>
+              </select>
+            </div>
+          </div>
+          <div class="space-y-1">
+            <label for="tx-note" class="block text-xs font-medium text-[var(--muted-foreground)]">备注说明（输入商户可自动匹配分类）</label>
+            <input id="tx-note" type="text" maxlength="80" placeholder="如：瑞幸拿铁、滴滴打车、盒马" class="app-input w-full h-9 px-3 rounded-xl text-xs sm:text-sm" />
+          </div>
+          <div class="flex items-center justify-between gap-2 pt-2">
+            <button type="button" id="btn-modal-delete" class="hidden h-10 px-4 rounded-full error-soft text-xs sm:text-sm font-semibold">删除</button>
+            <div class="flex items-center gap-2 ml-auto">
+              <button type="button" id="btn-cancel-tx" class="h-10 px-4 rounded-full btn-cat-secondary text-xs sm:text-sm font-semibold">取消</button>
+              <button type="submit" class="h-10 px-5 rounded-full btn-cat-primary text-xs sm:text-sm font-semibold">保存记录</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Toast -->
+    <div id="toast" class="pwa-toast hidden fixed bottom-20 md:bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full border shadow-lg flex items-center gap-3 text-xs sm:text-sm max-w-[92vw]" style="background:var(--cat-card); border-color:var(--cat-border);">
+      <span id="toast-msg"></span>
+      <button id="toast-undo" type="button" class="hidden text-xs font-bold hover:underline shrink-0" style="color:var(--cat-primary);">撤销</button>
+    </div>
+  </div>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>
