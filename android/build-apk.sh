@@ -70,8 +70,8 @@ find "$OUT_DIR/classes" -name "*.class" > "$OUT_DIR/classes.list"
   --output "$OUT_DIR/dex" \
   $(cat "$OUT_DIR/classes.list")
 
-# 7. Pack classes.dex into APK
-(cd "$OUT_DIR/dex" && zip -q -u "$OUT_DIR/app-unaligned.apk" classes.dex)
+# 7. Pack classes.dex uncompressed into APK for optimal ART mmap on Android 9-16
+(cd "$OUT_DIR/dex" && zip -q -0 -u "$OUT_DIR/app-unaligned.apk" classes.dex)
 
 # 8. Zipalign APK on 4-byte boundary
 "$BUILD_TOOLS/zipalign" -f -p 4 "$OUT_DIR/app-unaligned.apk" "$OUT_DIR/app-aligned.apk"
@@ -89,7 +89,8 @@ FINAL_APK="$OUT_DIR/qianqunale-cat-v${VERSION_NAME}.apk"
   --out "$FINAL_APK" \
   "$OUT_DIR/app-aligned.apk"
 
-# 10. Verify APK signature
+# 10. Verify APK alignment and signature
+"$BUILD_TOOLS/zipalign" -c 4 "$FINAL_APK"
 "$BUILD_TOOLS/apksigner" verify --verbose "$FINAL_APK"
 ls -lh "$FINAL_APK"
 echo "SUCCESS: $FINAL_APK"

@@ -2,8 +2,10 @@ package com.qianqunale.cat;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.NotificationManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -31,7 +33,11 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 import android.widget.Toast;
 import android.window.OnBackInvokedDispatcher;
 
@@ -40,15 +46,18 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 public class MainActivity extends Activity {
-    private static final String APP_VERSION = "1.0.1";
+    private static final String APP_VERSION = "1.0.2";
     private static final String LOCAL_INDEX_URL = "file:///android_asset/www/index.html";
     private static final int REQ_FILE_CHOOSER = 1001;
 
+    private FrameLayout rootLayout;
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
     private volatile String pendingSharedText = "";
@@ -60,124 +69,184 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        applySystemBarAppearance();
+        try {
+            rootLayout = new FrameLayout(this);
+            boolean isDark = isNightMode();
+            rootLayout.setBackgroundColor(Color.parseColor(isDark ? "#14261C" : "#EDF8F1"));
 
-        FrameLayout root = new FrameLayout(this);
-        boolean isDark = isNightMode();
-        root.setBackgroundColor(Color.parseColor(isDark ? "#14261C" : "#EDF8F1"));
-
-        webView = new WebView(this);
-        webView.setBackgroundColor(Color.TRANSPARENT);
-        webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
-
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-        );
-        root.addView(webView, lp);
-
-        root.setOnApplyWindowInsetsListener((v, insets) -> {
-            if (Build.VERSION.SDK_INT >= 30) {
-                Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
-                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
-            } else {
-                v.setPadding(
-                        insets.getSystemWindowInsetLeft(),
-                        insets.getSystemWindowInsetTop(),
-                        insets.getSystemWindowInsetRight(),
-                        insets.getSystemWindowInsetBottom()
-                );
+            try {
+                webView = new WebView(this);
+            } catch (Throwable primaryErr) {
+                // Some OEM WebView builds fail with Activity context during WebView updates; fall back to app context
+                webView = new WebView(getApplicationContext());
             }
-            return insets;
-        });
+            webView.setBackgroundColor(Color.TRANSPARENT);
+            webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
 
-        setContentView(root);
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+            );
+            rootLayout.addView(webView, lp);
 
-        WebSettings ws = webView.getSettings();
-        ws.setJavaScriptEnabled(true);
-        ws.setDomStorageEnabled(true);
-        ws.setDatabaseEnabled(true);
-        ws.setAllowFileAccess(true);
-        ws.setAllowContentAccess(true);
-        ws.setAllowFileAccessFromFileURLs(true);
-        ws.setBuiltInZoomControls(false);
-        ws.setDisplayZoomControls(false);
-        ws.setSupportZoom(false);
-        ws.setCacheMode(WebSettings.LOAD_DEFAULT);
-
-        webView.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
-
-        webView.setWebViewClient(new WebViewClient() {
-            @Override
-            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                Uri uri = request != null ? request.getUrl() : null;
-                if (uri != null && "file".equals(uri.getScheme()) && uri.toString().startsWith("file:///android_asset/")) {
-                    return false;
+            rootLayout.setOnApplyWindowInsetsListener((v, insets) -> {
+                if (insets == null) return null;
+                try {
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        Api30Helper.applySystemAndImePadding(v, insets);
+                    } else {
+                        v.setPadding(
+                                insets.getSystemWindowInsetLeft(),
+                                insets.getSystemWindowInsetTop(),
+                                insets.getSystemWindowInsetRight(),
+                                insets.getSystemWindowInsetBottom()
+                        );
+                    }
+                } catch (Throwable ignored) {
                 }
-                return true;
-            }
+                return insets;
+            });
 
-            @Override
-            public void onPageFinished(WebView view, String url) {
-                super.onPageFinished(view, url);
-                pageLoaded = true;
-                notifyJsResume();
-            }
-        });
+            // IMPORTANT: Always call setContentView() BEFORE calling getWindow().getInsetsController(),
+            // because PhoneWindow.getInsetsController() dereferences mDecor directly on Android 11+ (API 30+)
+            // and throws NullPointerException if DecorView has not been installed yet!
+            setContentView(rootLayout);
+            applySystemBarAppearance();
+            rootLayout.post(this::applySystemBarAppearance);
+            rootLayout.requestApplyInsets();
 
-        webView.setWebChromeClient(new WebChromeClient() {
-            @Override
-            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
-                if (filePathCallback != null) {
-                    filePathCallback.onReceiveValue(null);
-                    filePathCallback = null;
+            WebSettings ws = webView.getSettings();
+            ws.setJavaScriptEnabled(true);
+            ws.setDomStorageEnabled(true);
+            ws.setDatabaseEnabled(true);
+            ws.setAllowFileAccess(true);
+            ws.setAllowContentAccess(true);
+            ws.setAllowFileAccessFromFileURLs(true);
+            ws.setBuiltInZoomControls(false);
+            ws.setDisplayZoomControls(false);
+            ws.setSupportZoom(false);
+            ws.setCacheMode(WebSettings.LOAD_DEFAULT);
+
+            webView.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
+
+            webView.setWebViewClient(new WebViewClient() {
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                    Uri uri = request != null ? request.getUrl() : null;
+                    if (uri != null && "file".equals(uri.getScheme()) && uri.toString().startsWith("file:///android_asset/")) {
+                        return false;
+                    }
+                    return true;
                 }
-                filePathCallback = callback;
 
-                String[] acceptTypes = params != null ? params.getAcceptTypes() : null;
-                boolean imageOnly = acceptTypes != null && acceptTypes.length > 0;
-                if (imageOnly) {
-                    for (String t : acceptTypes) {
-                        if (t != null && !t.isEmpty() && !t.startsWith("image/")) {
-                            imageOnly = false;
-                            break;
+                @Override
+                public void onPageFinished(WebView view, String url) {
+                    super.onPageFinished(view, url);
+                    pageLoaded = true;
+                    notifyJsResume();
+                }
+            });
+
+            webView.setWebChromeClient(new WebChromeClient() {
+                @Override
+                public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                    if (filePathCallback != null) {
+                        filePathCallback.onReceiveValue(null);
+                        filePathCallback = null;
+                    }
+                    filePathCallback = callback;
+
+                    String[] acceptTypes = params != null ? params.getAcceptTypes() : null;
+                    boolean imageOnly = acceptTypes != null && acceptTypes.length > 0;
+                    if (imageOnly) {
+                        for (String t : acceptTypes) {
+                            if (t != null && !t.isEmpty() && !t.startsWith("image/")) {
+                                imageOnly = false;
+                                break;
+                            }
                         }
                     }
-                }
 
-                Intent intent;
-                if (imageOnly) {
-                    intent = new Intent(Intent.ACTION_GET_CONTENT);
-                    intent.addCategory(Intent.CATEGORY_OPENABLE);
-                    intent.setType("image/*");
-                } else {
-                    intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                    intent.addCategory(Intent.CATEGORY_OPENABLE);
-                    // Use */* so WeChat/Alipay .csv and .xlsx files are never greyed out by OEM file pickers
-                    intent.setType("*/*");
-                }
+                    Intent intent;
+                    if (imageOnly) {
+                        intent = new Intent(Intent.ACTION_GET_CONTENT);
+                        intent.addCategory(Intent.CATEGORY_OPENABLE);
+                        intent.setType("image/*");
+                    } else {
+                        intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                        intent.addCategory(Intent.CATEGORY_OPENABLE);
+                        // Use */* so WeChat/Alipay .csv and .xlsx files are never greyed out by OEM file pickers
+                        intent.setType("*/*");
+                    }
 
-                try {
-                    startActivityForResult(Intent.createChooser(intent, imageOnly ? "选择猫咪封面照片" : "选择账单或备份文件"), REQ_FILE_CHOOSER);
-                    return true;
-                } catch (Exception e) {
-                    filePathCallback = null;
-                    Toast.makeText(MainActivity.this, "无法打开系统文件选择器", Toast.LENGTH_SHORT).show();
-                    return false;
+                    try {
+                        startActivityForResult(Intent.createChooser(intent, imageOnly ? "选择猫咪封面照片" : "选择账单或备份文件"), REQ_FILE_CHOOSER);
+                        return true;
+                    } catch (Exception e) {
+                        filePathCallback = null;
+                        Toast.makeText(MainActivity.this, "无法打开系统文件选择器", Toast.LENGTH_SHORT).show();
+                        return false;
+                    }
                 }
+            });
+
+            captureShareIntent(getIntent());
+
+            if (Build.VERSION.SDK_INT >= 33) {
+                Api33Helper.registerBackCallback(this, this::handleBackAction);
             }
-        });
 
-        captureShareIntent(getIntent());
-
-        if (Build.VERSION.SDK_INT >= 33) {
-            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                    OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-                    this::handleBackAction
-            );
+            webView.loadUrl(LOCAL_INDEX_URL);
+        } catch (Throwable err) {
+            showStartupErrorScreen(err);
         }
+    }
 
-        webView.loadUrl(LOCAL_INDEX_URL);
+    private void showStartupErrorScreen(Throwable err) {
+        try {
+            StringWriter sw = new StringWriter();
+            err.printStackTrace(new PrintWriter(sw));
+            String trace = "钱去哪了 v" + APP_VERSION + " (Android " + Build.VERSION.RELEASE + " / API " + Build.VERSION.SDK_INT + ")\n"
+                    + Build.MANUFACTURER + " " + Build.MODEL + "\n\n" + sw.toString();
+
+            ScrollView scroll = new ScrollView(this);
+            scroll.setBackgroundColor(Color.parseColor("#EDF8F1"));
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            int pad = (int) (20 * getResources().getDisplayMetrics().density);
+            box.setPadding(pad, pad * 2, pad, pad);
+
+            TextView title = new TextView(this);
+            title.setText("启动遇到异常（请截图或复制发我秒修）");
+            title.setTextSize(18f);
+            title.setTextColor(Color.parseColor("#183324"));
+            box.addView(title);
+
+            Button copyBtn = new Button(this);
+            copyBtn.setText("复制错误信息");
+            copyBtn.setOnClickListener(v -> {
+                try {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("qianqunale_error", trace));
+                        Toast.makeText(MainActivity.this, "已复制错误信息", Toast.LENGTH_SHORT).show();
+                    }
+                } catch (Throwable ignored) {
+                }
+            });
+            box.addView(copyBtn);
+
+            TextView detail = new TextView(this);
+            detail.setText(trace);
+            detail.setTextSize(12f);
+            detail.setTextColor(Color.parseColor("#2A4B38"));
+            detail.setTextIsSelectable(true);
+            box.addView(detail);
+
+            scroll.addView(box);
+            setContentView(scroll);
+        } catch (Throwable ignored) {
+        }
     }
 
     private boolean isNightMode() {
@@ -186,33 +255,39 @@ public class MainActivity extends Activity {
     }
 
     private void applySystemBarAppearance() {
-        boolean dark = isNightMode();
-        Window w = getWindow();
-        int bgColor = Color.parseColor(dark ? "#14261C" : "#EDF8F1");
-        w.setStatusBarColor(bgColor);
-        w.setNavigationBarColor(bgColor);
-        if (Build.VERSION.SDK_INT >= 30) {
-            WindowInsetsController wic = w.getInsetsController();
-            if (wic != null) {
-                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                wic.setSystemBarsAppearance(dark ? 0 : mask, mask);
-            }
-        } else {
+        try {
+            boolean dark = isNightMode();
+            Window w = getWindow();
+            if (w == null) return;
+            // Ensure DecorView is installed before calling getInsetsController() or getDecorView()
             View decor = w.getDecorView();
-            int flags = decor.getSystemUiVisibility();
-            if (!dark) {
-                flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-                if (Build.VERSION.SDK_INT >= 26) {
-                    flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-                }
-            } else {
-                flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-                if (Build.VERSION.SDK_INT >= 26) {
-                    flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-                }
+            if (decor == null) return;
+
+            int bgColor = Color.parseColor(dark ? "#14261C" : "#EDF8F1");
+            if (rootLayout != null) {
+                rootLayout.setBackgroundColor(bgColor);
             }
-            decor.setSystemUiVisibility(flags);
+            w.setStatusBarColor(bgColor);
+            w.setNavigationBarColor(bgColor);
+
+            if (Build.VERSION.SDK_INT >= 30) {
+                Api30Helper.applySystemBarIcons(w, dark);
+            } else {
+                int flags = decor.getSystemUiVisibility();
+                if (!dark) {
+                    flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                    if (Build.VERSION.SDK_INT >= 26) {
+                        flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                    }
+                } else {
+                    flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                    if (Build.VERSION.SDK_INT >= 26) {
+                        flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                    }
+                }
+                decor.setSystemUiVisibility(flags);
+            }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -263,7 +338,11 @@ public class MainActivity extends Activity {
 
     private void notifyJsResume() {
         if (webView == null) return;
-        webView.post(() -> webView.evaluateJavascript("window.__onAndroidResume && window.__onAndroidResume();", null));
+        webView.post(() -> {
+            if (webView != null) {
+                webView.evaluateJavascript("window.__onAndroidResume && window.__onAndroidResume();", null);
+            }
+        });
     }
 
     @Override
@@ -322,6 +401,39 @@ public class MainActivity extends Activity {
             webView = null;
         }
         super.onDestroy();
+    }
+
+    /** Isolated API 30+ helpers so older Android ART verifiers never touch API 30 classes. */
+    private static final class Api30Helper {
+        static void applySystemAndImePadding(View v, WindowInsets insets) {
+            Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+        }
+
+        static void applySystemBarIcons(Window w, boolean dark) {
+            WindowInsetsController wic = w.getInsetsController();
+            if (wic != null) {
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                wic.setSystemBarsAppearance(dark ? 0 : mask, mask);
+            }
+        }
+    }
+
+    /** Isolated API 33+ helper so Android 7–12 never loads android.window.OnBackInvokedCallback. */
+    private static final class Api33Helper {
+        static void registerBackCallback(Activity activity, Runnable onBack) {
+            try {
+                OnBackInvokedDispatcher dispatcher = activity.getOnBackInvokedDispatcher();
+                if (dispatcher != null) {
+                    dispatcher.registerOnBackInvokedCallback(
+                            OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                            onBack::run
+                    );
+                }
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private class AndroidBridge {
@@ -426,9 +538,16 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public boolean isNotificationListenerEnabled() {
             try {
+                if (Build.VERSION.SDK_INT >= 27) {
+                    NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                    if (nm != null) {
+                        ComponentName cn = new ComponentName(MainActivity.this, PayNotificationService.class);
+                        if (nm.isNotificationListenerAccessGranted(cn)) return true;
+                    }
+                }
                 String flat = Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
                 return flat != null && flat.contains(getPackageName());
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 return false;
             }
         }
