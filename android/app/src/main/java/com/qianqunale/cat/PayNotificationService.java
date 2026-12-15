@@ -1,0 +1,151 @@
+package com.qianqunale.cat;
+
+import android.app.Notification;
+import android.content.SharedPreferences;
+import android.os.Bundle;
+import android.service.notification.NotificationListenerService;
+import android.service.notification.StatusBarNotification;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/**
+ * Local-only NotificationListenerService that captures payment/receipt alerts
+ * from WeChat, Alipay, UnionPay, SMS, and major Chinese banking apps and queues
+ * them in SharedPreferences for SmartTextParser inside the app.
+ */
+public class PayNotificationService extends NotificationListenerService {
+    public static final String PREFS_NAME = "qianqunale_notif_queue";
+    public static final String KEY_QUEUE = "pending_items";
+    public static final String KEY_AUTO_SAVE = "auto_save_enabled";
+    private static final int MAX_QUEUE_SIZE = 50;
+    private static final long DEDUP_WINDOW_MS = 30_000L;
+
+    private static final String PKG_WECHAT = "com.tencent.mm";
+    private static final String PKG_ALIPAY = "com.eg.android.AlipayGphone";
+    private static final String PKG_UNIONPAY = "com.unionpay";
+
+    private static final Set<String> SMS_AND_BANK_PKGS = new HashSet<>(Arrays.asList(
+            "com.android.mms",
+            "com.google.android.apps.messaging",
+            "com.samsung.android.messaging",
+            "com.hihonor.mms",
+            "com.huawei.mms",
+            "com.miui.mms",
+            "com.coloros.mms",
+            "com.vivo.mms",
+            "cmb.pb",
+            "com.icbc",
+            "com.chinamworld.main",
+            "com.android.bankabc",
+            "com.chinamworld.bocmbci",
+            "com.bankcomm.Bankcomm",
+            "com.pingan.paces.ccms",
+            "com.ecitic.bank.mobile",
+            "com.spdbccc.app",
+            "com.cib.cibmb",
+            "com.cebbank.mobile.cemb",
+            "cn.com.cmbc.newmbank",
+            "com.yitong.mbank.psbc",
+            "com.cgbchina.xpt"
+    ));
+
+    private static final Pattern AMOUNT_RE = Pattern.compile("(?:[¥￥]\\s*\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?|\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?\\s*元|人民币\\s*\\d+)");
+    private static final Pattern WECHAT_PAY_RE = Pattern.compile("(微信支付|微信收款|服务通知|支付成功|付款成功|已支付|收款到账|已存入零钱|扣费成功|向.+付款|转账收款)");
+    private static final Pattern ALIPAY_PAY_RE = Pattern.compile("(支付成功|付款成功|成功付款|你已付款|已支付|收款|消费|支出|扣款|花呗|余额宝|到账|动账提醒|交易提醒)");
+    private static final Pattern BANK_PAY_RE = Pattern.compile("(消费|支出|支取|扣款|扣费|入账|收入|到账|转出|转入|工资|尾号\\d{4})");
+    private static final Pattern PROMO_NOISE_RE = Pattern.compile("(最高领|免费领|红包待使用|点击领取|抽奖|理财推荐|额度提升|借款|贷款|广告|立即查看优惠|待领取)");
+
+    private String lastDedupKey = "";
+    private long lastDedupTime = 0L;
+
+    @Override
+    public void onNotificationPosted(StatusBarNotification sbn) {
+        if (sbn == null) return;
+        if (sbn.isOngoing()) return;
+        Notification n = sbn.getNotification();
+        if (n == null) return;
+        if ((n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
+
+        String pkg = sbn.getPackageName();
+        if (pkg == null) return;
+        boolean isWechat = PKG_WECHAT.equals(pkg);
+        boolean isAlipay = PKG_ALIPAY.equals(pkg);
+        boolean isUnionPay = PKG_UNIONPAY.equals(pkg);
+        boolean isSmsOrBank = SMS_AND_BANK_PKGS.contains(pkg) || pkg.contains("bank") || pkg.contains("mms");
+
+        if (!isWechat && !isAlipay && !isUnionPay && !isSmsOrBank) return;
+
+        Bundle extras = n.extras;
+        if (extras == null) return;
+        CharSequence titleCs = extras.getCharSequence(Notification.EXTRA_TITLE);
+        CharSequence textCs = extras.getCharSequence(Notification.EXTRA_TEXT);
+        CharSequence bigCs = extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
+
+        String title = titleCs != null ? titleCs.toString().trim() : "";
+        String text = bigCs != null && bigCs.length() > (textCs != null ? textCs.length() : 0)
+                ? bigCs.toString().trim()
+                : (textCs != null ? textCs.toString().trim() : "");
+        if (title.isEmpty() && text.isEmpty()) return;
+
+        String combined = title + "\n" + text;
+        if (!AMOUNT_RE.matcher(combined).find()) return;
+        if (PROMO_NOISE_RE.matcher(combined).find()) return;
+
+        String accountHint = "微信支付";
+        if (isWechat) {
+            if (!WECHAT_PAY_RE.matcher(combined).find()) return;
+            accountHint = "微信支付";
+        } else if (isAlipay) {
+            if (!ALIPAY_PAY_RE.matcher(combined).find()) return;
+            accountHint = "支付宝";
+        } else if (isUnionPay) {
+            if (!BANK_PAY_RE.matcher(combined).find() && !ALIPAY_PAY_RE.matcher(combined).find()) return;
+            accountHint = combined.contains("信用卡") ? "信用卡" : "储蓄卡";
+        } else {
+            if (!BANK_PAY_RE.matcher(combined).find()) return;
+            accountHint = combined.contains("信用卡") ? "信用卡" : "储蓄卡";
+        }
+
+        long now = System.currentTimeMillis();
+        String dedupKey = pkg + "|" + title + "|" + text;
+        if (dedupKey.equals(lastDedupKey) && (now - lastDedupTime) < DEDUP_WINDOW_MS) {
+            return;
+        }
+        lastDedupKey = dedupKey;
+        lastDedupTime = now;
+
+        enqueueNotification(pkg, title, text, accountHint, now);
+    }
+
+    private synchronized void enqueueNotification(String pkg, String title, String text, String accountHint, long ts) {
+        try {
+            SharedPreferences sp = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            String raw = sp.getString(KEY_QUEUE, "[]");
+            JSONArray arr = new JSONArray(raw);
+
+            JSONObject obj = new JSONObject();
+            obj.put("pkg", pkg);
+            obj.put("title", title);
+            obj.put("text", text);
+            obj.put("accountHint", accountHint);
+            obj.put("timestamp", ts);
+            arr.put(obj);
+
+            if (arr.length() > MAX_QUEUE_SIZE) {
+                JSONArray trimmed = new JSONArray();
+                for (int i = arr.length() - MAX_QUEUE_SIZE; i < arr.length(); i++) {
+                    trimmed.put(arr.get(i));
+                }
+                arr = trimmed;
+            }
+            sp.edit().putString(KEY_QUEUE, arr.toString()).apply();
+        } catch (Exception ignored) {
+        }
+    }
+}

@@ -1494,6 +1494,18 @@ const SmartTextParser = (() => {
   }
 
   async function triggerClipboardSmartPaste() {
+    if (window.AndroidBridge && typeof window.AndroidBridge.readClipboard === 'function') {
+      try {
+        const text = String(window.AndroidBridge.readClipboard() || '');
+        if (text.trim()) {
+          applySmartText(text, true);
+          return;
+        }
+        openModal(null, 'expense', { openPasteBox: true });
+        showSmartFeedback('剪贴板是空的：可先复制扣款短信/账单文字，或直接在这里输入如「瑞幸 18」', true);
+        return;
+      } catch (e) {}
+    }
     if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
       try {
         const text = await navigator.clipboard.readText();
@@ -1513,6 +1525,23 @@ const SmartTextParser = (() => {
   }
 
   function downloadBlob(blob, name) {
+    if (window.AndroidBridge && typeof window.AndroidBridge.saveFile === 'function') {
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const dataUrl = String(reader.result || '');
+          const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
+          const resRaw = window.AndroidBridge.saveFile(name, blob.type || 'application/octet-stream', b64);
+          const res = JSON.parse(String(resRaw || '{}'));
+          if (res.ok) toast(`已保存到 ${res.path}`);
+          else toast(res.error || '文件保存失败');
+        } catch (e) {
+          toast('文件导出失败');
+        }
+      };
+      reader.readAsDataURL(blob);
+      return;
+    }
     const u = URL.createObjectURL(blob), a = document.createElement('a');
     a.href = u; a.download = name; document.body.appendChild(a); a.click(); document.body.removeChild(a);
     setTimeout(()=>URL.revokeObjectURL(u), 1000);
@@ -1521,7 +1550,9 @@ const SmartTextParser = (() => {
     const q = v => /[",\n\r]/.test(String(v??'')) ? '"'+String(v??'').replace(/"/g,'""')+'"' : String(v??'');
     const rows = list.slice().sort((a,b)=>b.date.localeCompare(a.date)).map(t=>[t.date,t.type==='income'?'收入':'支出',getCat(t.categoryId).name,Number(t.amount).toFixed(2),t.account||'',t.note||''].map(q).join(','));
     downloadBlob(new Blob(['\uFEFF'+['日期,类型,分类,金额,支付渠道,备注',...rows].join('\n')], {type:'text/csv;charset=utf-8;'}), name);
-    toast(`已导出 ${list.length} 条账单`);
+    if (!(window.AndroidBridge && typeof window.AndroidBridge.saveFile === 'function')) {
+      toast(`已导出 ${list.length} 条账单`);
+    }
   }
 
   function updateOfflineBadge(stateText, badgeCls) {
@@ -1531,7 +1562,118 @@ const SmartTextParser = (() => {
     el.className = `text-xs px-2.5 py-1 rounded-full font-semibold shrink-0 ${badgeCls}`;
   }
 
+  function initAndroidBridge() {
+    const ab = window.AndroidBridge;
+    if (!ab || !ab.isAndroidApp || !ab.isAndroidApp()) return false;
+
+    const ver = typeof ab.getAppVersion === 'function' ? ab.getAppVersion() : '1.0.0';
+    updateOfflineBadge(`安卓离线原生版 v${ver}`, 'success-soft');
+    const desc = document.getElementById('pwa-offline-desc');
+    if (desc) desc.textContent = '已封装为纯本地离线安卓 App，零网络权限，支持系统分享直达记账与通知栏自动记账';
+
+    const row = document.getElementById('android-auto-record-row');
+    if (row) row.classList.remove('hidden');
+
+    const chkAuto = document.getElementById('chk-android-auto-save');
+    if (chkAuto && typeof ab.isAutoRecordNotifications === 'function') {
+      chkAuto.checked = Boolean(ab.isAutoRecordNotifications());
+      chkAuto.onchange = () => {
+        if (typeof ab.setAutoRecordNotifications === 'function') ab.setAutoRecordNotifications(chkAuto.checked);
+        toast(chkAuto.checked ? '已开启支付通知自动直接入账' : '已切换为打开 App 时弹窗核对');
+      };
+    }
+
+    const btnPerm = document.getElementById('btn-android-notif-perm');
+    if (btnPerm && typeof ab.openNotificationSettings === 'function') {
+      btnPerm.onclick = () => ab.openNotificationSettings();
+    }
+
+    const refreshAndroidNotifUi = () => {
+      const badge = document.getElementById('android-notif-status');
+      if (!badge || typeof ab.isNotificationListenerEnabled !== 'function') return;
+      const on = Boolean(ab.isNotificationListenerEnabled());
+      badge.textContent = on ? '已开启 · 自动监听中' : '未开启';
+      badge.className = `text-xs px-2.5 py-1 rounded-full font-semibold shrink-0 ${on ? 'success-soft' : 'surface-subtle text-[var(--muted-foreground)]'}`;
+      if (btnPerm) btnPerm.textContent = on ? '管理通知权限' : '去授权通知监听';
+    };
+
+    const syncAndroidInbox = () => {
+      refreshAndroidNotifUi();
+      // 1. Check text shared via Android Share Sheet (ACTION_SEND)
+      if (typeof ab.getSharedText === 'function') {
+        const shared = String(ab.getSharedText() || '').trim();
+        if (shared) {
+          applySmartText(shared, true);
+        }
+      }
+      // 2. Check queued payment notifications captured by PayNotificationService
+      if (typeof ab.consumePendingNotifications === 'function') {
+        try {
+          const raw = String(ab.consumePendingNotifications() || '[]');
+          const list = JSON.parse(raw);
+          if (Array.isArray(list) && list.length) {
+            const autoSave = typeof ab.isAutoRecordNotifications === 'function' ? Boolean(ab.isAutoRecordNotifications()) : true;
+            let addedCount = 0;
+            let lastTxId = null;
+            let firstForConfirm = null;
+            for (const item of list) {
+              const combined = [item.title || '', item.text || ''].filter(Boolean).join('\n');
+              const parsed = SmartTextParser.parse(combined, {
+                categories: state.categories,
+                customRules: state.customRules,
+                defaultAccount: item.accountHint || ui.lastAccount,
+                now: item.timestamp ? new Date(item.timestamp) : new Date()
+              });
+              if (!parsed.ok) continue;
+              if (!autoSave) {
+                if (!firstForConfirm) firstForConfirm = combined;
+                continue;
+              }
+              if (state.isDemo) { state.transactions = state.transactions.filter(t => !t.demo); state.isDemo = false; }
+              const tx = {
+                id: genId(),
+                date: parsed.date,
+                type: parsed.type,
+                categoryId: parsed.categoryId,
+                amount: parsed.amount,
+                account: parsed.account || item.accountHint || ui.lastAccount,
+                note: parsed.note || item.title || '自动记账'
+              };
+              state.transactions.unshift(tx);
+              lastTxId = tx.id;
+              addedCount++;
+            }
+            if (addedCount > 0) {
+              const now = new Date(); ui.year = now.getFullYear(); ui.month = now.getMonth();
+              saveState(); renderAll();
+              if (addedCount === 1 && lastTxId) {
+                const oneId = lastTxId;
+                toast('小猫已自动记入 1 笔支付通知喵～', () => delTx(oneId));
+              } else {
+                toast(`小猫已自动记入 ${addedCount} 笔支付通知喵～`);
+              }
+            } else if (firstForConfirm) {
+              applySmartText(firstForConfirm, true);
+            }
+          }
+        } catch (e) {}
+      }
+    };
+
+    window.__onAndroidResume = syncAndroidInbox;
+    window.__handleAndroidBack = () => {
+      const m = document.getElementById('tx-modal');
+      if (m && !m.classList.contains('hidden')) { closeModal(); return 'handled'; }
+      if (ui.activeTab !== 'overview') { ui.activeTab = 'overview'; renderAll(); window.scrollTo({ top: 0 }); return 'handled'; }
+      return 'exit';
+    };
+
+    syncAndroidInbox();
+    return true;
+  }
+
   function registerPwa() {
+    if (initAndroidBridge()) return;
     const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
     const refreshNetStatus = () => {
       if (!navigator.onLine) {

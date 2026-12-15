@@ -17,8 +17,18 @@
 ## 在 iPhone 安装到主屏幕
 
 1. 用 iPhone **Safari** 打开 GitHub Pages 网址：`https://chongxiangwang825-lgtm.github.io/qianqunale-cat-pwa/`
-2. 点击底部工具栏的 **分享** 按钮
-3. 向上滑动并选择 **添加到主屏幕**，点击 **添加** 即可获得阳光小猫桌面图标与全屏离线体验。
+2. 点击底部工具栏（或地址栏左侧三条横线页面菜单）里的 **分享** 按钮
+3. 向上滑动并选择 **添加到主屏幕**，开启 **作为网页 App 打开**，点击 **添加** 即可获得阳光小猫桌面图标与全屏离线体验。
+
+## 在安卓手机安装原生 APK
+
+1. 直接下载最新签名安装包：[qianqunale-cat-v1.0.0.apk](https://github.com/chongxiangwang825-lgtm/qianqunale-cat-pwa/releases/latest/download/qianqunale-cat-v1.0.0.apk)（或在 [Releases 页面](https://github.com/chongxiangwang825-lgtm/qianqunale-cat-pwa/releases) 下载）
+2. 下载完成后在系统「文件管理 / 下载」中点击安装（如提示「允许安装未知来源应用」，允许即可）
+3. 安卓原生版额外提供：
+   - **零网络权限 · 100% 纯本地离线**（体积约 706 KB，支持 Android 7.0–16）
+   - **原生剪贴板直读 & 系统分享直达记账**（在短信/账单里点「分享 → 钱去哪了」直接识别填表）
+   - **CSV / JSON 备份直存手机「下载/钱去哪了」目录**
+   - **可选「支付通知栏自动记账」**（在「预算」页最下方开启「通知使用权」，微信/支付宝/银行 App 弹出收付款通知时自动本地解析记账）
 
 ## 项目结构
 

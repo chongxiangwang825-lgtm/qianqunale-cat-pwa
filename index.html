@@ -503,9 +503,26 @@
           <div class="pt-3 border-t flex flex-wrap items-center justify-between gap-2" style="border-color:var(--cat-divider);">
             <div>
               <div class="text-sm font-semibold">离线 PWA 与桌面安装</div>
-              <div class="text-xs text-[var(--muted-foreground)]">iPhone Safari 点底部分享按钮 →「添加到主屏幕」，即可离线像原生 App 一样记账</div>
+              <div id="pwa-offline-desc" class="text-xs text-[var(--muted-foreground)]">iPhone Safari 点底部分享按钮 →「添加到主屏幕」，即可离线像原生 App 一样记账</div>
             </div>
             <span id="pwa-offline-status" class="text-xs px-2.5 py-1 rounded-full surface-subtle text-[var(--muted-foreground)] font-semibold shrink-0">检查缓存中…</span>
+          </div>
+
+          <div id="android-auto-record-row" class="hidden pt-3 border-t space-y-2.5" style="border-color:var(--cat-divider);">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div class="text-sm font-semibold">安卓专属：支付通知自动记账</div>
+                <div class="text-xs text-[var(--muted-foreground)]">授权「通知使用权」后，微信/支付宝/银行 App 弹出扣款或收款通知时自动解析记账（纯本地、无网络权限）</div>
+              </div>
+              <span id="android-notif-status" class="text-xs px-2.5 py-1 rounded-full surface-subtle text-[var(--muted-foreground)] font-semibold shrink-0">未开启</span>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <label class="inline-flex items-center gap-1.5 text-xs text-[var(--muted-foreground)] cursor-pointer">
+                <input id="chk-android-auto-save" type="checkbox" checked />
+                <span>打开 App 时自动直接入账（关闭则弹窗核对）</span>
+              </label>
+              <button id="btn-android-notif-perm" type="button" class="h-8 px-3.5 rounded-full btn-cat-primary text-xs font-semibold shrink-0">去授权通知监听</button>
+            </div>
           </div>
 
           <div class="pt-3 border-t flex flex-wrap items-center justify-between gap-2" style="border-color:var(--cat-divider);">
