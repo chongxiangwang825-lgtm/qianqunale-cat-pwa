@@ -22,7 +22,7 @@
 
 ## 在安卓手机安装原生 APK
 
-1. 直接下载最新签名安装包：[qianqunale-cat-v1.0.0.apk](https://github.com/chongxiangwang825-lgtm/qianqunale-cat-pwa/releases/latest/download/qianqunale-cat-v1.0.0.apk)（或在 [Releases 页面](https://github.com/chongxiangwang825-lgtm/qianqunale-cat-pwa/releases) 下载）
+1. 直接点击下载最新签名安装包（706 KB）：https://chongxiangwang825-lgtm.github.io/qianqunale-cat-pwa/downloads/qianqunale-cat.apk
 2. 下载完成后在系统「文件管理 / 下载」中点击安装（如提示「允许安装未知来源应用」，允许即可）
 3. 安卓原生版额外提供：
    - **零网络权限 · 100% 纯本地离线**（体积约 706 KB，支持 Android 7.0–16）
