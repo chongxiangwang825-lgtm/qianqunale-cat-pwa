@@ -1,0 +1,15 @@
+name = "qianqunale-sync"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+# 如使用 wrangler CLI 部署，请先运行：
+#   npx wrangler kv namespace create LEDGER_KV
+# 然后将返回的 id 填到下方，再运行：
+#   npx wrangler secret put SYNC_TOKEN
+#   npx wrangler deploy
+#
+# （普通用户推荐直接在 Cloudflare 网页后台复制粘贴 worker.js，无需安装任何命令行工具！）
+
+# [[kv_namespaces]]
+# binding = "LEDGER_KV"
+# id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"

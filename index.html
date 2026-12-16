@@ -525,6 +525,44 @@
             </div>
           </div>
 
+          <div id="cloud-sync-section" class="pt-3 border-t space-y-2.5" style="border-color:var(--cat-divider);">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div class="text-sm font-semibold">云端自动同步（iOS 27 通知自动记账 &amp; 双机同步）</div>
+                <div class="text-xs text-[var(--muted-foreground)]">可选绑定你自己的免费 Cloudflare Worker 私有接口：iOS 27 收到招行/农行/建行/支付宝通知自动后台入账，iPhone 与安卓实时同步；关闭时零网络请求</div>
+              </div>
+              <span id="cloud-sync-status" class="text-xs px-2.5 py-1 rounded-full surface-subtle text-[var(--muted-foreground)] font-semibold shrink-0">未开启 · 纯本地</span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <input id="cloud-sync-url" type="url" autocomplete="off" placeholder="Worker 地址：https://qianqunale-sync.xxx.workers.dev"
+                class="app-input h-9 px-3 rounded-xl text-xs" />
+              <input id="cloud-sync-token" type="password" autocomplete="off" placeholder="私有口令 SYNC_TOKEN（自定义密码）"
+                class="app-input h-9 px-3 rounded-xl text-xs" />
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <label class="inline-flex items-center gap-1.5 text-xs text-[var(--muted-foreground)] cursor-pointer">
+                <input id="chk-cloud-sync-enabled" type="checkbox" />
+                <span>开启自动同步（打开 App 与记账后自动同步）</span>
+              </label>
+              <div class="flex flex-wrap items-center gap-2">
+                <button id="btn-cloud-guide" type="button" class="h-8 px-3 rounded-full btn-cat-secondary text-xs font-semibold">iOS 27 配置教程</button>
+                <button id="btn-cloud-sync-now" type="button" class="h-8 px-3.5 rounded-full btn-cat-primary text-xs font-semibold">保存并立即同步</button>
+              </div>
+            </div>
+            <div id="cloud-sync-meta" class="text-xs text-[var(--muted-foreground)]">未配置云端接口 · 当前 100% 纯本地离线运行</div>
+
+            <div id="cloud-guide-panel" class="hidden p-3 rounded-2xl border space-y-2 text-xs leading-relaxed" style="background:var(--cat-subtle); border-color:var(--cat-border);">
+              <div class="font-semibold" style="color:var(--cat-primary);">3 分钟搭建免费私有云端 + iOS 27 自动记账：</div>
+              <div><strong>第 1 步（部署免费 Worker）：</strong>登录 Cloudflare → 存储和数据库 → KV → 创建命名空间 <code>LEDGER_KV</code>；再到 Workers → 创建 Worker，粘贴仓库 <code>cloud-sync/worker.js</code> 全文并部署；在设置中绑定 KV 变量名 <code>LEDGER_KV</code>，并添加环境变量 <code>SYNC_TOKEN</code>（填你自设口令）。</div>
+              <div><strong>第 2 步（在上方绑定）：</strong>把 Worker 网址和口令填到上面输入框，勾选开启并点「保存并立即同步」。</div>
+              <div><strong>第 3 步（iOS 27 通知自动化）：</strong>打开 iPhone「快捷指令」→ 建新指令 → 点顶部自动化添加 <strong>🔔 通知</strong> → 勾选 <strong>招商银行、中国农业银行、中国建设银行</strong>（可选加支付宝）→ 关闭「运行前确认」并在隐私中开启「锁定时允许运行」→ 添加动作 <strong>获取 URL 内容</strong>（方法选 <code>POST</code>，请求体选 JSON，添加 <code>app</code>=通知App、<code>title</code>=通知标题、<code>body</code>=通知正文，URL 填下方地址）。</div>
+              <div class="flex flex-wrap items-center gap-2 pt-1">
+                <button id="btn-copy-ingest-url" type="button" class="h-7 px-3 rounded-full btn-cat-primary text-xs font-semibold">复制快捷指令 POST 地址</button>
+                <span id="cloud-ingest-preview" class="text-xs text-[var(--muted-foreground)] truncate">请先在上方填写 Worker 地址与口令</span>
+              </div>
+            </div>
+          </div>
+
           <div class="pt-3 border-t flex flex-wrap items-center justify-between gap-2" style="border-color:var(--cat-divider);">
             <div class="text-xs text-[var(--muted-foreground)]">随时重载示例账单或清空全部记录</div>
             <div class="flex items-center gap-2">

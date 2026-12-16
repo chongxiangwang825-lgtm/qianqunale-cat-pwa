@@ -369,6 +369,9 @@ const SmartTextParser = (() => {
     };
     const fromMethod = checkZone(methodZone);
     if (fromMethod) return fromMethod;
+    // Bank notifications explicitly referencing Alipay/WeChat quick-pay (e.g. "在支付宝快捷支付", "支出(支付宝)", "在财付通快捷支付")
+    if (/(?:在|通过|\(|（)\s*支付宝(?:快捷支付|条码支付|消费|支付|\)|）|-)/.test(text) || /支付宝快捷支付/.test(text)) return '支付宝';
+    if (/(?:在|通过|\(|（)\s*(?:财付通|微信)(?:快捷支付|条码支付|消费|支付|转账|\)|）|-)/.test(text) || /(?:财付通|微信)快捷支付/.test(text)) return '微信支付';
     const fromBody = checkZone(text);
     if (fromBody) return fromBody;
     // Check Alipay-specific payment screen UI cues before falling back to default
@@ -376,15 +379,15 @@ const SmartTextParser = (() => {
     const fromFull = checkZone(fullNoStatusText || '');
     if (fromFull) return fromFull;
     if (/apple\s*pay/i.test(text)) return '信用卡';
-    if (/(?:招商|工商|建设|农业|中国|交通|邮储|平安|中信|光大|民生|浦发|兴业|广发|华夏|北京|上海|宁波)银行/.test(text)) {
-      return /信用卡|贷记卡/.test(text) ? '信用卡' : '储蓄卡';
+    if (/(?:招商|工商|建设|农业|中国|交通|邮储|平安|中信|光大|民生|浦发|兴业|广发|华夏|北京|上海|宁波|掌上)银行|招行|建行|农行|工行|中行/.test(text)) {
+      return /信用卡|贷记卡|龙卡信用卡/.test(text) ? '信用卡' : '储蓄卡';
     }
     return defaultAccount || '微信支付';
   }
 
   function detectSourceLabel(text, fullNoStatusText) {
     const all = fullNoStatusText || text;
-    if (/【[^】]{2,12}银行】|尾号\d{4}.*(?:消费|支出|入账|余额)/.test(text)) return '银行短信';
+    if (/【[^】]{2,12}银行】|(?:您?账户|尾号)\s*\d{4}.*(?:消费|支出|支取|快捷支付|收款|收入|入账|余额)/.test(text)) return '银行通知';
     if (/微信支付|零钱通|微信转账|由财付通/.test(all)) return '微信支付';
     if (/支付宝|花呗|花贝|余额宝|由网联|回首页|交易方式|团购神券|支付有礼/.test(all)) return '支付宝';
     if (/支付成功|付款成功|账单详情/.test(text)) return '支付截图';
@@ -534,13 +537,14 @@ const SmartTextParser = (() => {
 
     // 2. General text / bill detail / bank SMS / natural language parsing
     let cleaned = text
-      .replace(/(?:尾号|卡号后四位|末四位)\s*\d{2,6}/g, ' ')
+      .replace(/(?:您?账户|尾号|卡号后四位|末四位)\s*\d{2,6}/g, ' ')
       .replace(/\(\d{4}\)/g, ' ')
       .replace(/(?:交易单号|商户单号|订单号|订单编号|流水号|单号|参考号|卡号)\s*[:\s]*[A-Za-z0-9_-]{6,}/g, ' ')
       .replace(/\b\d{9,}\b/g, ' ')
       .replace(/\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?/g, ' ')
       .replace(/\d{1,2}月\d{1,2}[日号]/g, ' ')
       .replace(/\d{1,2}:\d{2}(?::\d{2})?/g, ' ')
+      .replace(/\d{1,2}时\d{1,2}分(?:\d{1,2}秒)?/g, ' ')
       .replace(/(?:当前|可用|账户|卡内|交易后|活期|剩余)?(?:余额|可用额度|信用额度|总额度|额度|积分|金币|团购神券|神券|优惠券|活动优惠|商家优惠|平台优惠|店铺优惠|立减金?|已优惠|优惠|抵扣|减免|满减|原价|手续费|汇率)\s*[:为]?\s*(?:人民币|RMB|CNY|[¥$€£])?\s*[+-]?\s*[¥$€£]?\s*\d+(?:,\d{3})*(?:\.\d{1,2})?\s*元?/gi, ' ')
       .replace(/\d+(?:\.\d+)?%/g, ' ');
 
@@ -558,8 +562,8 @@ const SmartTextParser = (() => {
       if (amt) return { amount: amt, sign: m[1], rawToken: m[0] };
     }
 
-    // P3: Keyword-anchored amount (bank SMS & spoken Chinese)
-    m = cleaned.match(/(?:消费|支出|支取|付款|实付款?|支付|扣款|扣费|转账|转出|汇出|收入|入账|到账|存入|收到|收款|退款|退回|报销|花了|花|买单|共计|合计|金额|应付|总计)[^\d¥\n]{0,12}(?:人民币|RMB|CNY|[¥$€£])?\s*([+-]?)\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)\s*元?/i);
+    // P3: Keyword-anchored amount (bank push/SMS & spoken Chinese; preserve explicit +/- sign!)
+    m = cleaned.match(/(?:消费|支出|支取|付款|实付款?|快捷支付|网上支付|条码支付|支付|扣款|扣费|转账|转出|汇出|收入|入账|到账|存入|收到|收款(?!方)|退款|退回|报销|花了|花|买单|共计|合计|金额|应付|总计)[^\d¥+\-\n]{0,12}(?:人民币|RMB|CNY|[¥$€£])?\s*([+-]?)\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)\s*元?/i);
     if (m) {
       const amt = toNum(m[2]);
       if (amt) return { amount: amt, sign: m[1] || '', rawToken: m[0] };
@@ -601,8 +605,8 @@ const SmartTextParser = (() => {
   function detectType(text, sign) {
     if (sign === '+') return 'income';
     if (sign === '-') return 'expense';
-    const hasExp = /(?:支付成功|付款成功|实付|消费|支出|支取|扣款|扣费|买单|花了|花掉|转出|付款给)/.test(text);
-    const hasInc = /(?:已收钱|收款成功|收入|入账|到账|存入|收到|发薪|发工资|工资|薪资|报销|退款|退回|返现|收益|分红|理赔)/.test(text);
+    const hasExp = /(?:支付成功|付款成功|实付|快捷支付|网上支付|条码支付|扫码支付|网联消费|消费|支出|支取|扣款|扣费|买单|花了|花掉|转出|付款给)/.test(text);
+    const hasInc = /(?:已收钱|收款成功|收款(?!方)|收入|入账|到账|存入|收到|发薪|发工资|工资|薪资|报销|退款|退回|返现|收益|分红|理赔)/.test(text);
     if (hasInc && !hasExp) return 'income';
     return 'expense';
   }
@@ -614,7 +618,51 @@ const SmartTextParser = (() => {
       .trim();
   }
 
-  function extractNote(lines, fullText, amtInfo) {
+  function buildBankSummaryNote(fullText, type) {
+    const bankPatterns = [
+      [/招商银行|招行/, '招行'],
+      [/中国农业银行|农业银行|农行|掌上银行/, '农行'],
+      [/中国建设银行|建设银行|建行/, '建行'],
+      [/中国工商银行|工商银行|工行/, '工行'],
+      [/中国银行|中行/, '中行'],
+      [/交通银行|交行/, '交行'],
+      [/邮储银行|邮政储蓄/, '邮储'],
+      [/平安银行/, '平安'],
+      [/浦发银行/, '浦发'],
+      [/中信银行/, '中信'],
+      [/光大银行/, '光大'],
+      [/兴业银行/, '兴业'],
+      [/民生银行/, '民生'],
+      [/广发银行/, '广发']
+    ];
+    let bankShort = '';
+    for (const [re, name] of bankPatterns) {
+      if (re.test(fullText)) { bankShort = name; break; }
+    }
+    const tailMatch = fullText.match(/(?:您?账户|尾号|卡号后四位|末四位)\s*(\d{4})/);
+    const tail = tailMatch ? tailMatch[1] : '';
+    const isBankAlert = Boolean((bankShort && (tail || /动账|交易提醒|快捷支付|网联|活期余额|储蓄卡|借记卡|信用卡|收款人民币/.test(fullText))) || /您账户\d{4}|您尾号\d{4}/.test(fullText));
+    if (!isBankAlert) return '';
+
+    const cardTag = (bankShort || '银行卡') + tail;
+    if (type === 'income') {
+      if (/退款|退回/.test(fullText)) return `${cardTag} · 退款入账`;
+      if (/工资|薪资|发薪/.test(fullText)) return `${cardTag} · 工资入账`;
+      if (/微信|财付通/.test(fullText)) return `${cardTag} · 微信入账`;
+      if (/支付宝/.test(fullText)) return `${cardTag} · 支付宝入账`;
+      if (/转账|存入/.test(fullText)) return `${cardTag} · 转账存入`;
+      return `${cardTag} · 收款`;
+    }
+    if (/支付宝/.test(fullText)) return `支付宝快捷支付 · ${cardTag}`;
+    if (/财付通|微信/.test(fullText)) return `微信快捷支付 · ${cardTag}`;
+    if (/网联/.test(fullText)) return `${cardTag} · 网联消费`;
+    if (/快捷支付/.test(fullText)) return `${cardTag} · 快捷支付`;
+    if (/网上支付/.test(fullText)) return `${cardTag} · 网上支付`;
+    if (/龙卡信用卡|信用卡/.test(fullText)) return `${cardTag} · 信用卡消费`;
+    return `${cardTag} · 银行卡消费`;
+  }
+
+  function extractNote(lines, fullText, amtInfo, type) {
     // 1. Labeled merchant / item fields (bill detail / structured OCR / SMS)
     let merchant = '', item = '';
     const merchLabels = /^(?:收款方|交易对方|商户名称|商户全称|商户|商家|对方|付款方)$/;
@@ -634,11 +682,14 @@ const SmartTextParser = (() => {
       }
     }
 
-    // Bank SMS parenthetical merchant or "商户：XXX"
+    // Bank SMS/push parenthetical merchant or "商户：XXX"
     if (!merchant) {
-      const smsParen = fullText.match(/(?:消费|支出|支付|付款)[^\n(]{0,18}\(([^)]{2,30})\)/);
-      if (smsParen && !/^(?:人民币|RMB|微信支付|支付宝|快捷支付|网上支付|消费|支出)$/i.test(smsParen[1].trim())) {
-        merchant = smsParen[1].trim();
+      const smsParen = fullText.match(/(?:消费|支出|支取|支付|付款)[^\n(]{0,22}\(([^)]{2,30})\)/);
+      if (smsParen) {
+        let pVal = smsParen[1].trim().replace(/^(?:支付宝|财付通|微信支付|微信)\s*[-—–·]\s*/, '').trim();
+        if (pVal && !/^(?:人民币|RMB|微信支付|微信|财付通|支付宝|快捷支付|网上支付|消费|支出)$/i.test(pVal)) {
+          merchant = pVal;
+        }
       }
     }
     if (!merchant) {
@@ -647,11 +698,17 @@ const SmartTextParser = (() => {
     }
     if (!merchant) {
       const smsAt = fullText.match(/在([^,。;\n]{2,22}?)(?:消费|支出|刷卡|付款)/);
-      if (smsAt) merchant = smsAt[1].trim();
+      if (smsAt && !/^(?:支付宝|财付通|微信|网上|手机银行)/.test(smsAt[1].trim())) merchant = smsAt[1].trim();
     }
     if (!merchant) {
       const payTo = fullText.match(/(?:已成功向|成功向|已向|向)([^,。;\n]{2,24}?)(?:付款|支付|转账)/);
-      if (payTo) merchant = payTo[1].trim();
+      if (payTo && !/^(?:支付宝|财付通|微信)/.test(payTo[1].trim())) merchant = payTo[1].trim();
+    }
+
+    // Clean summary note for structured bank push/SMS notifications when no specific merchant name is present
+    if (!merchant && !item) {
+      const bankSummary = buildBankSummaryNote(fullText, type);
+      if (bankSummary) return bankSummary;
     }
 
     // Multi-line OCR candidate extraction (strips decorative icons like "♥ 支付成功" & trailing inline prices like "幸运咖 ¥ 2.85")
@@ -692,11 +749,12 @@ const SmartTextParser = (() => {
     // 3. Natural language / single-line SMS cleanup
     let clean = fullText
       .replace(/【[^】]{2,16}】/g, ' ')
-      .replace(/(?:您?尾号\s*\d{2,6}(?:的)?(?:信用卡|储蓄卡|借记卡|账户)?)/g, ' ')
+      .replace(/(?:您?(?:账户|尾号)\s*\d{2,6}(?:的)?(?:信用卡|储蓄卡|借记卡|账户)?)/g, ' ')
       .replace(/(?:当前|可用|账户|交易后|剩余)?(?:余额|可用额度|信用额度|额度)\s*[:为]?\s*(?:人民币|RMB|CNY|[¥$€£])?\s*\d+(?:,\d{3})*(?:\.\d{1,2})?\s*元?/gi, ' ')
       .replace(/\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?/g, ' ')
       .replace(/\d{1,2}月\d{1,2}[日号]/g, ' ')
       .replace(/\d{1,2}:\d{2}(?::\d{2})?/g, ' ')
+      .replace(/\d{1,2}时\d{1,2}分(?:\d{1,2}秒)?/g, ' ')
       .replace(/[¥$€£]\s*[+-]?\s*\d+(?:,\d{3})*(?:\.\d{1,2})?/g, ' ');
     if (amtInfo && amtInfo.amount) {
       const numStr = String(amtInfo.amount).replace('.', '\\.');
@@ -729,7 +787,7 @@ const SmartTextParser = (() => {
     const date = extractDate(bodyText, opts.now);
     const account = detectAccount(bodyText, fullNoStatusText, opts.defaultAccount);
     const sourceLabel = detectSourceLabel(bodyText, fullNoStatusText);
-    const note = extractNote(lines, bodyText, amtInfo);
+    const note = extractNote(lines, bodyText, amtInfo, type);
 
     const cls = BillImporter.classify({
       type,
@@ -1116,7 +1174,7 @@ const AutoNotifDedup = (() => {
       add(h.o,25,'expense','housing',h.ot,'支付宝','水电网杂费');
       add(h.o,26,'income','invest',h.ex,'支付宝','理财收益');
     });
-    return { isDemo:true, currency:'¥', customCover:'', monthlyBudget:6000, categoryBudgets:{ food:1500, shopping:1000, entertainment:500, transport:300 }, customRules:[], categories:DEFAULT_CATS.map(c=>({...c})), transactions:txs };
+    return { isDemo:true, currency:'¥', customCover:'', monthlyBudget:6000, categoryBudgets:{ food:1500, shopping:1000, entertainment:500, transport:300 }, customRules:[], categories:DEFAULT_CATS.map(c=>({...c})), transactions:txs, deletedIds:[], metaUpdatedAt:0 };
   }
 
   function loadState() {
@@ -1129,7 +1187,9 @@ const AutoNotifDedup = (() => {
           monthlyBudget:Number(p.monthlyBudget)>=0?Number(p.monthlyBudget):6000,
           categoryBudgets:p.categoryBudgets||{}, customRules:Array.isArray(p.customRules)?p.customRules:[],
           categories:Array.isArray(p.categories)&&p.categories.length?p.categories:DEFAULT_CATS.map(c=>({...c})),
-          transactions:p.transactions
+          transactions:p.transactions,
+          deletedIds:Array.isArray(p.deletedIds)?p.deletedIds:[],
+          metaUpdatedAt:Number(p.metaUpdatedAt)||0
         };
       }
     } catch (e) {}
@@ -1609,9 +1669,10 @@ const AutoNotifDedup = (() => {
     const learn = document.getElementById('chk-learn-rules').checked;
     let learned = 0, latest = '';
     if (state.isDemo) { state.transactions = state.transactions.filter(t=>!t.demo); state.isDemo = false; }
+    const importNow = Date.now();
     chosen.forEach(it => {
       if (it.date > latest) latest = it.date;
-      state.transactions.push({ id:genId(), date:it.date, type:it.type, categoryId:it.categoryId, amount:it.amount, account:it.account, note:it.note, externalId:it.externalId });
+      state.transactions.push({ id:genId(), date:it.date, type:it.type, categoryId:it.categoryId, amount:it.amount, account:it.account, note:it.note, externalId:it.externalId, createdAt:importNow, updatedAt:importNow });
       if (learn && it.userAdjusted && it.merchant && it.merchant.length >= 2) {
         const kw = it.merchant.slice(0, 18), ex = state.customRules.find(r=>r.keyword.toLowerCase()===kw.toLowerCase()&&r.type===it.type);
         if (ex) ex.categoryId = it.categoryId; else { state.customRules.unshift({ keyword:kw, categoryId:it.categoryId, type:it.type }); learned++; }
@@ -1619,7 +1680,7 @@ const AutoNotifDedup = (() => {
     });
     if (latest) { const d = parseDate(latest); ui.year = d.getFullYear(); ui.month = d.getMonth(); }
     ui.importPreview = null; ui.activeTab = 'overview';
-    saveState(); renderAll();
+    saveState(); renderAll(); scheduleCloudSync();
     toast(`成功导入 ${chosen.length} 笔账单${learned?`，并记住 ${learned} 条分类规则`:''}`);
   }
 
@@ -1639,28 +1700,40 @@ const AutoNotifDedup = (() => {
       const bc = lim>0?(pct>=100?'var(--cat-error)':(pct>=80?'var(--cat-warning)':`var(${c.color})`)):`var(${c.color})`;
       return `<div class="p-3 rounded-2xl border space-y-2" style="background:var(--cat-subtle); border-color:var(--cat-divider);"><div class="flex items-center justify-between gap-2"><div class="flex items-center gap-2 min-w-0"><span class="w-7 h-7 rounded-xl flex items-center justify-center shrink-0" style="background:color-mix(in srgb,var(${c.color}) 16%,transparent);color:var(${c.color});">${iconSvg(c.icon,14)}</span><div class="min-w-0"><div class="text-xs sm:text-sm font-semibold truncate">${esc(c.name)}</div><div class="text-xs text-[var(--muted-foreground)] tabular-nums">已花 ${fmtMoney(sp)}</div></div></div><input type="number" min="0" step="50" data-cb="${esc(c.id)}" value="${lim>0?lim:''}" placeholder="不限" class="cb-inp app-input w-24 h-8 px-2 rounded-xl text-xs text-right tabular-nums"/></div>${lim>0?`<div class="w-full h-1.5 rounded-full surface-subtle overflow-hidden"><div class="h-full rounded-full" style="width:${Math.min(pct,100)}%;background:${bc};"></div></div><div class="flex justify-between text-xs tabular-nums"><span class="text-[var(--muted-foreground)]">已用 ${pct.toFixed(0)}%</span><span style="color:${sp>lim?'var(--cat-error)':'var(--muted-foreground)'};">${sp>lim?`超支 ${fmtMoney(sp-lim)}`:`剩余 ${fmtMoney(lim-sp)}`}</span></div>`:`<div class="text-xs text-[var(--muted-foreground)]">未设限额</div>`}</div>`;
     }).join('');
-    cl.querySelectorAll('.cb-inp').forEach(i=>i.onchange=()=>{ const v=Number(i.value); if(v>0) state.categoryBudgets[i.dataset.cb]=v; else delete state.categoryBudgets[i.dataset.cb]; saveState(); renderBudget(); toast('分类预算已更新'); });
+    cl.querySelectorAll('.cb-inp').forEach(i=>i.onchange=()=>{ const v=Number(i.value); if(v>0) state.categoryBudgets[i.dataset.cb]=v; else delete state.categoryBudgets[i.dataset.cb]; state.metaUpdatedAt=Date.now(); saveState(); renderBudget(); scheduleCloudSync(); toast('分类预算已更新'); });
 
     const cc = state.categories.filter(c=>!c.builtin), cw = document.getElementById('custom-categories-list');
     cw.innerHTML = cc.length ? cc.map(c=>`<span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-xs" style="background:var(--cat-subtle); border-color:var(--cat-border);"><span class="w-2 h-2 rounded-full" style="background:var(${c.color});"></span><span class="font-semibold">${esc(c.name)}</span><button type="button" data-dc="${esc(c.id)}" class="del-cc text-[var(--muted-foreground)]">×</button></span>`).join('') : `<span class="text-xs text-[var(--muted-foreground)]">暂无自定义分类</span>`;
-    cw.querySelectorAll('.del-cc').forEach(b=>b.onclick=()=>{ const t=state.categories.find(c=>c.id===b.dataset.dc); if(!t) return; state.transactions.forEach(x=>{ if(x.categoryId===t.id) x.categoryId=t.type==='expense'?'other_exp':'other_inc'; }); state.categories=state.categories.filter(c=>c.id!==t.id); saveState(); renderAll(); toast(`已删除「${t.name}」`); });
+    cw.querySelectorAll('.del-cc').forEach(b=>b.onclick=()=>{ const t=state.categories.find(c=>c.id===b.dataset.dc); if(!t) return; state.transactions.forEach(x=>{ if(x.categoryId===t.id) x.categoryId=t.type==='expense'?'other_exp':'other_inc'; }); state.categories=state.categories.filter(c=>c.id!==t.id); state.metaUpdatedAt=Date.now(); saveState(); renderAll(); scheduleCloudSync(); toast(`已删除「${t.name}」`); });
   }
 
   function addTx(d) {
-    const tx = { id:genId(), date:d.date, type:d.type, categoryId:d.categoryId, amount:Math.round(Number(d.amount)*100)/100, account:d.account||ui.lastAccount, note:(d.note||'').trim(), createdAt:Date.now() };
+    const now = Date.now();
+    if (state.isDemo) { state.transactions = state.transactions.filter(t => !t.demo); state.isDemo = false; }
+    const tx = { id:genId(), date:d.date, type:d.type, categoryId:d.categoryId, amount:Math.round(Number(d.amount)*100)/100, account:d.account||ui.lastAccount, note:(d.note||'').trim(), createdAt:now, updatedAt:now };
     ui.lastAccount = tx.account; state.transactions.unshift(tx);
     const dt = parseDate(tx.date); ui.year = dt.getFullYear(); ui.month = dt.getMonth();
-    saveState(); renderAll(); toast(`已记入${tx.type==='expense'?'支出':'收入'} ${fmtMoney(tx.amount)} 喵～`);
+    saveState(); renderAll(); scheduleCloudSync(); toast(`已记入${tx.type==='expense'?'支出':'收入'} ${fmtMoney(tx.amount)} 喵～`);
   }
   function updTx(id, d) {
     const i = state.transactions.findIndex(t=>t.id===id); if (i===-1) return;
-    state.transactions[i] = { ...state.transactions[i], date:d.date, type:d.type, categoryId:d.categoryId, amount:Math.round(Number(d.amount)*100)/100, account:d.account||ui.lastAccount, note:(d.note||'').trim() };
-    saveState(); renderAll(); toast('账单已更新');
+    state.transactions[i] = { ...state.transactions[i], date:d.date, type:d.type, categoryId:d.categoryId, amount:Math.round(Number(d.amount)*100)/100, account:d.account||ui.lastAccount, note:(d.note||'').trim(), updatedAt:Date.now() };
+    saveState(); renderAll(); scheduleCloudSync(); toast('账单已更新');
   }
   function delTx(id) {
     const i = state.transactions.findIndex(t=>t.id===id); if (i===-1) return;
-    const [rm] = state.transactions.splice(i, 1); saveState(); renderAll();
-    toast(`已删除「${rm.note||getCat(rm.categoryId).name}」`, () => { state.transactions.splice(i,0,rm); saveState(); renderAll(); toast('已恢复'); });
+    const [rm] = state.transactions.splice(i, 1);
+    if (!rm.demo) {
+      if (!Array.isArray(state.deletedIds)) state.deletedIds = [];
+      if (!state.deletedIds.includes(id)) state.deletedIds.push(id);
+      if (state.deletedIds.length > 2000) state.deletedIds = state.deletedIds.slice(-2000);
+    }
+    saveState(); renderAll(); scheduleCloudSync();
+    toast(`已删除「${rm.note||getCat(rm.categoryId).name}」`, () => {
+      state.transactions.splice(i,0,rm);
+      if (Array.isArray(state.deletedIds)) state.deletedIds = state.deletedIds.filter(x => x !== id);
+      saveState(); renderAll(); scheduleCloudSync(); toast('已恢复');
+    });
   }
 
   function renderModalCats() {
@@ -1911,7 +1984,7 @@ const AutoNotifDedup = (() => {
             );
             if (res.addedCount > 0) {
               const now = new Date(); ui.year = now.getFullYear(); ui.month = now.getMonth();
-              saveState(); renderAll();
+              saveState(); renderAll(); scheduleCloudSync();
               const dedupHint = res.mergedCount > 0 ? `（已自动合并 ${res.mergedCount} 条同订单重复提醒）` : '';
               if (res.addedCount === 1 && res.lastTxId) {
                 const oneId = res.lastTxId;
@@ -1922,13 +1995,16 @@ const AutoNotifDedup = (() => {
             } else if (res.firstForConfirm) {
               applySmartText(res.firstForConfirm, true);
             } else if (res.mergedCount > 0) {
-              if (autoSave) { saveState(); renderAll(); }
+              if (autoSave) { saveState(); renderAll(); scheduleCloudSync(); }
               toast(res.upgradedCount > 0
                 ? `已自动合并 ${res.mergedCount} 条同订单重复通知并补全商户信息喵～`
                 : `已自动拦截 ${res.mergedCount} 条同订单重复银行/支付提醒，未重复记账喵～`);
             }
           }
         } catch (e) {}
+      }
+      if (cloudCfg.enabled && cloudCfg.url && cloudCfg.token) {
+        runCloudSync({ silent: true, minIntervalMs: 4000 });
       }
     };
 
@@ -1942,6 +2018,213 @@ const AutoNotifDedup = (() => {
 
     syncAndroidInbox();
     return true;
+  }
+
+  /* ==================== OPTIONAL PRIVATE CLOUD SYNC ==================== */
+  const CLOUD_SYNC_CFG_KEY = 'where_money_went_cloud_sync_v1';
+  let cloudCfg = loadCloudCfg();
+  let cloudSyncTimer = null;
+  let cloudSyncInFlight = false;
+  let lastCloudSyncAttemptMs = 0;
+
+  function normalizeSyncUrl(raw) {
+    let s = String(raw || '').trim();
+    if (!s) return '';
+    if (!/^https?:\/\//i.test(s)) s = 'https://' + s;
+    return s.replace(/\/+(?:api\/(?:sync|ingest|ping))?\/?$/i, '').replace(/\/+$/, '');
+  }
+
+  function loadCloudCfg() {
+    try {
+      const raw = localStorage.getItem(CLOUD_SYNC_CFG_KEY);
+      if (raw) {
+        const p = JSON.parse(raw);
+        return {
+          url: normalizeSyncUrl(p.url || ''),
+          token: String(p.token || '').trim(),
+          enabled: Boolean(p.enabled),
+          lastSyncAt: Number(p.lastSyncAt) || 0,
+          lastError: ''
+        };
+      }
+    } catch (e) {}
+    return { url: '', token: '', enabled: false, lastSyncAt: 0, lastError: '' };
+  }
+
+  function saveCloudCfg() {
+    try {
+      localStorage.setItem(CLOUD_SYNC_CFG_KEY, JSON.stringify({
+        url: cloudCfg.url,
+        token: cloudCfg.token,
+        enabled: cloudCfg.enabled,
+        lastSyncAt: cloudCfg.lastSyncAt
+      }));
+    } catch (e) {}
+  }
+
+  function buildIngestUrl() {
+    if (!cloudCfg.url || !cloudCfg.token) return '';
+    return `${cloudCfg.url}/api/ingest?token=${encodeURIComponent(cloudCfg.token)}`;
+  }
+
+  function updateCloudUi(stateOverride) {
+    const badge = document.getElementById('cloud-sync-status');
+    const meta = document.getElementById('cloud-sync-meta');
+    const urlInp = document.getElementById('cloud-sync-url');
+    const tokInp = document.getElementById('cloud-sync-token');
+    const chk = document.getElementById('chk-cloud-sync-enabled');
+    const prev = document.getElementById('cloud-ingest-preview');
+    if (urlInp && document.activeElement !== urlInp) urlInp.value = cloudCfg.url;
+    if (tokInp && document.activeElement !== tokInp) tokInp.value = cloudCfg.token;
+    if (chk) chk.checked = cloudCfg.enabled;
+    if (prev) {
+      const iu = buildIngestUrl();
+      prev.textContent = iu ? `${cloudCfg.url}/api/ingest?token=••••••` : '请先在上方填写 Worker 地址与口令';
+    }
+    if (!badge || !meta) return;
+
+    if (stateOverride === 'syncing') {
+      badge.textContent = '同步中…';
+      badge.className = 'text-xs px-2.5 py-1 rounded-full primary-soft font-semibold shrink-0';
+      return;
+    }
+    if (!cloudCfg.enabled || !cloudCfg.url || !cloudCfg.token) {
+      badge.textContent = '未开启 · 纯本地';
+      badge.className = 'text-xs px-2.5 py-1 rounded-full surface-subtle text-[var(--muted-foreground)] font-semibold shrink-0';
+      meta.textContent = cloudCfg.url ? '已保存配置，勾选「开启自动同步」即可启用云端同步' : '未配置云端接口 · 当前 100% 纯本地离线运行';
+      return;
+    }
+    if (cloudCfg.lastError) {
+      badge.textContent = '同步异常';
+      badge.className = 'text-xs px-2.5 py-1 rounded-full warning-soft font-semibold shrink-0';
+      meta.textContent = `上次失败：${cloudCfg.lastError}（本地记账不受影响，恢复网络后会自动补同步）`;
+      return;
+    }
+    badge.textContent = '已连接 · 自动同步';
+    badge.className = 'text-xs px-2.5 py-1 rounded-full success-soft font-semibold shrink-0';
+    if (cloudCfg.lastSyncAt) {
+      const d = new Date(cloudCfg.lastSyncAt);
+      const tStr = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      meta.textContent = `上次同步：${tStr} · 共 ${state.transactions.filter(t => !t.demo).length} 笔真实账单`;
+    } else {
+      meta.textContent = '已开启自动同步，等待首次连接…';
+    }
+  }
+
+  function scheduleCloudSync() {
+    if (!cloudCfg.enabled || !cloudCfg.url || !cloudCfg.token) return;
+    clearTimeout(cloudSyncTimer);
+    cloudSyncTimer = setTimeout(() => {
+      runCloudSync({ silent: true, minIntervalMs: 0 });
+    }, 1200);
+  }
+
+  async function runCloudSync(opts = {}) {
+    const silent = Boolean(opts.silent);
+    const minIntervalMs = Number(opts.minIntervalMs || 0);
+    if (!cloudCfg.url || !cloudCfg.token) {
+      if (!silent) toast('请先填写 Cloudflare Worker 地址和私有口令');
+      return false;
+    }
+    if (cloudSyncInFlight) return false;
+    const nowMs = Date.now();
+    if (minIntervalMs > 0 && (nowMs - lastCloudSyncAttemptMs) < minIntervalMs) return false;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (!silent) toast('当前处于离线状态，联网后会自动同步');
+      return false;
+    }
+
+    cloudSyncInFlight = true;
+    lastCloudSyncAttemptMs = nowMs;
+    updateCloudUi('syncing');
+
+    try {
+      const payload = {
+        transactions: state.transactions.filter(t => !t.demo),
+        deletedIds: Array.isArray(state.deletedIds) ? state.deletedIds : [],
+        customRules: Array.isArray(state.customRules) ? state.customRules : [],
+        categories: Array.isArray(state.categories) ? state.categories : [],
+        monthlyBudget: Number(state.monthlyBudget) || 0,
+        categoryBudgets: state.categoryBudgets || {},
+        currency: state.currency || '¥',
+        metaUpdatedAt: Number(state.metaUpdatedAt) || 0
+      };
+
+      const resp = await fetch(`${cloudCfg.url}/api/sync`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Sync-Token': cloudCfg.token
+        },
+        body: JSON.stringify(payload)
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || `HTTP ${resp.status}`);
+      }
+
+      const cloudTxs = Array.isArray(data.transactions) ? data.transactions : [];
+      if (cloudTxs.length > 0 && state.isDemo) {
+        state.isDemo = false;
+      }
+      if (!state.isDemo || cloudTxs.length > 0) {
+        state.transactions = cloudTxs;
+      }
+      if (Array.isArray(data.deletedIds)) state.deletedIds = data.deletedIds;
+      if (Array.isArray(data.customRules)) state.customRules = data.customRules;
+      if (Array.isArray(data.categories) && data.categories.length) state.categories = data.categories;
+      if (Number(data.metaUpdatedAt || 0) > Number(state.metaUpdatedAt || 0)) {
+        state.metaUpdatedAt = Number(data.metaUpdatedAt);
+        if (data.currency) state.currency = data.currency;
+        if (Number.isFinite(Number(data.monthlyBudget))) state.monthlyBudget = Number(data.monthlyBudget);
+        if (data.categoryBudgets && typeof data.categoryBudgets === 'object') state.categoryBudgets = data.categoryBudgets;
+      }
+
+      cloudCfg.lastSyncAt = Date.now();
+      cloudCfg.lastError = '';
+      saveState();
+      saveCloudCfg();
+
+      if (data.addedForClient > 0) {
+        const d = new Date(); ui.year = d.getFullYear(); ui.month = d.getMonth();
+      }
+      renderAll();
+      updateCloudUi();
+
+      if (!silent) {
+        const msg = data.addedForClient > 0
+          ? `云端同步成功：新拉取 ${data.addedForClient} 笔账单喵～`
+          : `云端同步成功（共 ${state.transactions.filter(t => !t.demo).length} 笔账单）喵～`;
+        toast(msg);
+      } else if (data.addedForClient > 0) {
+        toast(`小猫从云端同步了 ${data.addedForClient} 笔自动记账喵～`);
+      }
+      return true;
+    } catch (err) {
+      cloudCfg.lastError = String(err && err.message ? err.message : '网络请求失败');
+      updateCloudUi();
+      if (!silent) toast(`云端同步失败：${cloudCfg.lastError}`);
+      return false;
+    } finally {
+      cloudSyncInFlight = false;
+    }
+  }
+
+  function initCloudSync() {
+    updateCloudUi();
+    if (cloudCfg.enabled && cloudCfg.url && cloudCfg.token) {
+      runCloudSync({ silent: true, minIntervalMs: 0 });
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && cloudCfg.enabled && cloudCfg.url && cloudCfg.token) {
+        runCloudSync({ silent: true, minIntervalMs: 4000 });
+      }
+    });
+    window.addEventListener('online', () => {
+      if (cloudCfg.enabled && cloudCfg.url && cloudCfg.token) {
+        runCloudSync({ silent: true, minIntervalMs: 2000 });
+      }
+    });
   }
 
   function registerPwa() {
@@ -2097,7 +2380,7 @@ const AutoNotifDedup = (() => {
       const ty = document.getElementById('rule-type').value, cid = document.getElementById('rule-category').value;
       const ex = state.customRules.find(r=>r.keyword.toLowerCase()===kw.toLowerCase()&&r.type===ty);
       if (ex) ex.categoryId=cid; else state.customRules.unshift({ keyword:kw, categoryId:cid, type:ty });
-      document.getElementById('rule-keyword').value=''; saveState(); renderImportHub(); toast(`已保存规则「${kw}」`);
+      document.getElementById('rule-keyword').value=''; saveState(); renderImportHub(); scheduleCloudSync(); toast(`已保存规则「${kw}」`);
     };
     document.getElementById('btn-export-csv').onclick = () => exportCsv(state.transactions, `账单_全部_${fmtDate(new Date())}.csv`);
     document.getElementById('btn-export-month-csv').onclick = () => exportCsv(monthTxsOf(ui.year,ui.month), `账单_${monthKey(ui.year,ui.month)}.csv`);
@@ -2105,21 +2388,76 @@ const AutoNotifDedup = (() => {
     document.getElementById('input-import-json').onchange = e => {
       const f = e.target.files?.[0]; if (!f) return;
       const rd = new FileReader();
-      rd.onload = () => { try { const p=JSON.parse(String(rd.result||'')); if(!Array.isArray(p.transactions)) throw 0; state={isDemo:false,currency:p.currency||'¥',customCover:p.customCover||'',monthlyBudget:Number(p.monthlyBudget)||0,categoryBudgets:p.categoryBudgets||{},customRules:p.customRules||[],categories:p.categories?.length?p.categories:DEFAULT_CATS.map(c=>({...c})),transactions:p.transactions}; saveState(); renderAll(); toast(`已恢复 ${state.transactions.length} 笔账单`); } catch { toast('备份文件无效'); } };
+      rd.onload = () => { try { const p=JSON.parse(String(rd.result||'')); if(!Array.isArray(p.transactions)) throw 0; state={isDemo:false,currency:p.currency||'¥',customCover:p.customCover||'',monthlyBudget:Number(p.monthlyBudget)||0,categoryBudgets:p.categoryBudgets||{},customRules:p.customRules||[],categories:p.categories?.length?p.categories:DEFAULT_CATS.map(c=>({...c})),transactions:p.transactions,deletedIds:Array.isArray(p.deletedIds)?p.deletedIds:[],metaUpdatedAt:Date.now()}; saveState(); renderAll(); scheduleCloudSync(); toast(`已恢复 ${state.transactions.length} 笔账单`); } catch { toast('备份文件无效'); } };
       rd.readAsText(f,'utf-8'); e.target.value='';
     };
 
-    document.getElementById('monthly-budget-form').onsubmit = e => { e.preventDefault(); const v=Number(document.getElementById('input-monthly-budget').value); state.monthlyBudget=v>0?Math.round(v):0; saveState(); renderAll(); toast('月度预算已更新'); };
+    document.getElementById('monthly-budget-form').onsubmit = e => { e.preventDefault(); const v=Number(document.getElementById('input-monthly-budget').value); state.monthlyBudget=v>0?Math.round(v):0; state.metaUpdatedAt=Date.now(); saveState(); renderAll(); scheduleCloudSync(); toast('月度预算已更新'); };
     document.getElementById('add-category-form').onsubmit = e => {
       e.preventDefault(); const n=document.getElementById('new-cat-name').value.trim(); if(!n) return;
       const ty=document.getElementById('new-cat-type').value, col=document.getElementById('new-cat-color').value;
       if(state.categories.some(c=>c.name===n&&c.type===ty)) { toast('分类已存在'); return; }
       state.categories.push({ id:'cat_'+Date.now().toString(36), name:n, type:ty, color:col, icon:'tag', builtin:false });
-      document.getElementById('new-cat-name').value=''; saveState(); renderAll(); toast(`已新增「${n}」`);
+      state.metaUpdatedAt=Date.now();
+      document.getElementById('new-cat-name').value=''; saveState(); renderAll(); scheduleCloudSync(); toast(`已新增「${n}」`);
     };
-    document.getElementById('setting-currency').onchange = e => { state.currency=e.target.value; saveState(); renderAll(); toast(`已切换为 ${state.currency}`); };
+    document.getElementById('setting-currency').onchange = e => { state.currency=e.target.value; state.metaUpdatedAt=Date.now(); saveState(); renderAll(); scheduleCloudSync(); toast(`已切换为 ${state.currency}`); };
     document.getElementById('btn-load-demo').onclick = () => { state=buildDemo(); const d=new Date(); ui.year=d.getFullYear(); ui.month=d.getMonth(); ui.selectedCat=null; saveState(); renderAll(); toast('已载入示例账单'); };
-    document.getElementById('btn-clear-all').onclick = () => { state.transactions=[]; state.isDemo=false; ui.selectedCat=null; saveState(); renderAll(); toast('已清空全部记录'); };
+    document.getElementById('btn-clear-all').onclick = () => {
+      if (!Array.isArray(state.deletedIds)) state.deletedIds = [];
+      state.transactions.forEach(t => { if (t && t.id && !t.demo && !state.deletedIds.includes(t.id)) state.deletedIds.push(t.id); });
+      state.transactions=[]; state.isDemo=false; ui.selectedCat=null; saveState(); renderAll(); scheduleCloudSync(); toast('已清空全部记录');
+    };
+
+    // Cloud Sync controls
+    const syncUrlInp = document.getElementById('cloud-sync-url');
+    const syncTokInp = document.getElementById('cloud-sync-token');
+    const syncChk = document.getElementById('chk-cloud-sync-enabled');
+    const applyCloudInputs = () => {
+      cloudCfg.url = normalizeSyncUrl(syncUrlInp?.value || '');
+      cloudCfg.token = String(syncTokInp?.value || '').trim();
+      cloudCfg.enabled = Boolean(syncChk?.checked);
+      cloudCfg.lastError = '';
+      saveCloudCfg();
+      updateCloudUi();
+    };
+    if (syncChk) syncChk.onchange = () => {
+      applyCloudInputs();
+      if (cloudCfg.enabled && cloudCfg.url && cloudCfg.token) runCloudSync({ silent: false, minIntervalMs: 0 });
+    };
+    const btnSyncNow = document.getElementById('btn-cloud-sync-now');
+    if (btnSyncNow) btnSyncNow.onclick = () => {
+      const u = normalizeSyncUrl(syncUrlInp?.value || '');
+      const t = String(syncTokInp?.value || '').trim();
+      if (!u || !t) { toast('请先填好 Worker 地址和私有口令'); return; }
+      if (syncChk) syncChk.checked = true;
+      applyCloudInputs();
+      runCloudSync({ silent: false, minIntervalMs: 0 });
+    };
+    const btnGuide = document.getElementById('btn-cloud-guide');
+    if (btnGuide) btnGuide.onclick = () => {
+      const panel = document.getElementById('cloud-guide-panel');
+      if (panel) panel.classList.toggle('hidden');
+      applyCloudInputs();
+    };
+    const btnCopyIngest = document.getElementById('btn-copy-ingest-url');
+    if (btnCopyIngest) btnCopyIngest.onclick = async () => {
+      applyCloudInputs();
+      const iu = buildIngestUrl();
+      if (!iu) { toast('请先在上方填写 Worker 地址和私有口令'); return; }
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(iu);
+          toast('已复制快捷指令 POST 地址，去快捷指令粘贴即可喵～');
+          return;
+        }
+      } catch (e) {}
+      const ta = document.createElement('textarea');
+      ta.value = iu; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); toast('已复制快捷指令 POST 地址喵～'); } catch (e) { toast(iu); }
+      document.body.removeChild(ta);
+    };
 
     document.getElementById('btn-close-tx-modal').onclick = closeModal;
     document.getElementById('btn-cancel-tx').onclick = closeModal;
@@ -2163,4 +2501,5 @@ const AutoNotifDedup = (() => {
   bind();
   renderAll();
   registerPwa();
+  initCloudSync();
 })();
