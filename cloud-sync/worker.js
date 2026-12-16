@@ -243,25 +243,69 @@ function extractCardTail(text) {
   return m ? m[1] : '';
 }
 
+function cleanRecipientName(raw) {
+  let s = String(raw || '')
+    .replace(/^(?:支付宝|财付通|微信支付|微信|商户|商家|对方|收款方|收款人)\s*[-—–·:：]\s*/, '')
+    .replace(/\s*(?:交易金额|付款金额|支付金额|收款金额|消费金额|金额|人民币|RMB|CNY|[¥￥])\s*[:：]?\s*[+-]?\s*\d+(?:[.,]\d+)?\s*元?.*$/i, '')
+    .replace(/\s*\d+(?:\.\d{1,2})?\s*元.*$/, '')
+    .replace(/(?:的)?(?:转账|付款|支付|消费|红包|订单)?$/, '')
+    .trim();
+  if (!s || s.length < 1) return '';
+  if (/^(?:人民币|RMB|微信支付|微信|财付通|支付宝|快捷支付|网上支付|消费|支出|转账|付款|支付|你|您|自己|本人|账户|银行卡|余额|余额宝|零钱|零钱通|花呗)$/i.test(s)) {
+    return '';
+  }
+  return s.slice(0, 32);
+}
+
 function extractNote(fullText, appName, type) {
   // 1. Explicit merchant in parens (e.g. "消费人民币68.00元(麦当劳)" or "(支付宝-幸运咖)")
   const smsParen = fullText.match(/(?:消费|支出|支取|支付|付款)[^\n(]{0,22}\(([^)]{2,30})\)/);
   if (smsParen) {
-    const pVal = smsParen[1].trim().replace(/^(?:支付宝|财付通|微信支付|微信)\s*[-—–·]\s*/, '').trim();
-    if (pVal && !/^(?:人民币|RMB|微信支付|微信|财付通|支付宝|快捷支付|网上支付|消费|支出)$/i.test(pVal)) {
-      return pVal;
-    }
+    const pVal = cleanRecipientName(smsParen[1]);
+    if (pVal) return pVal;
   }
-  const smsMerch = fullText.match(/(?:商户|商家|对方)[:\s]+([^,。;\n]{2,28})/);
-  if (smsMerch) return smsMerch[1].trim();
 
-  const payTo = fullText.match(/(?:已成功向|成功向|已向|向)([^,。;\n]{2,24}?)(?:付款|支付|转账)/);
-  if (payTo && !/^(?:支付宝|财付通|微信)/.test(payTo[1].trim())) return payTo[1].trim();
+  // 2. Explicit labeled merchant / recipient (商户/商家/对方/收款方/收款人/付款方)
+  const smsMerch = fullText.match(/(?:商户名称|商家名称|收款方|收款人|付款方|交易对方|商户|商家|对方)[:\s]+([^,。;\n]{1,28})/);
+  if (smsMerch) {
+    const mVal = cleanRecipientName(smsMerch[1]);
+    if (mVal) return mVal;
+  }
+
+  // 3. Natural transfer / payment phrasings (Alipay / WeChat / Bank)
+  // e.g. "你已向张三转账0.02元", "已给My ❤️ Scribe转账0.02元", "向幸运咖成功付款9.90元"
+  const payTo = fullText.match(/(?:已成功|你已成功|您已成功|你已|您已|已|你|您)?(?:向|给)\s*([^,。;\n]{1,28}?)\s*(?:成功)?(?:付款|支付|转账|发红包|转出|转了)/);
+  if (payTo) {
+    const v = cleanRecipientName(payTo[1]);
+    if (v) return v;
+  }
+
+  // e.g. "转账给张三 0.02元", "付款给幸运咖 9.90元", "转给*翔0.02元"
+  const giveTo = fullText.match(/(?:已成功|成功|已)?(?:转账给|付款给|支付给|转给|付给)\s*([^,。;\n]{1,28})/);
+  if (giveTo) {
+    const v = cleanRecipientName(giveTo[1]);
+    if (v) return v;
+  }
+
+  // e.g. "张三已收到你的转账", "张三向你转账0.02元", "收到张三的转账"
+  const peerAct = fullText.match(/(?:^|\n)([^,。;\n:：]{1,24}?)(?:已收到你的转账|已领取你的红包|向你转账|向你付款|给你转账|给你发来)/);
+  if (peerAct) {
+    const v = cleanRecipientName(peerAct[1]);
+    if (v) return v;
+  }
+  const recvFrom = fullText.match(/(?:收到|来自)\s*([^,。;\n]{1,24}?)\s*(?:的)?(?:转账|付款|红包)/);
+  if (recvFrom) {
+    const v = cleanRecipientName(recvFrom[1]);
+    if (v) return v;
+  }
 
   const smsAt = fullText.match(/在([^,。;\n]{2,22}?)(?:消费|支出|刷卡|付款)/);
-  if (smsAt && !/^(?:支付宝|财付通|微信|网上|手机银行)/.test(smsAt[1].trim())) return smsAt[1].trim();
+  if (smsAt && !/^(?:支付宝|财付通|微信|网上|手机银行)/.test(smsAt[1].trim())) {
+    const v = cleanRecipientName(smsAt[1]);
+    if (v) return v;
+  }
 
-  // 2. Clean summary note for CMB / ABC / CCB & other Chinese banks
+  // 4. Clean summary note for CMB / ABC / CCB & wallet fallbacks
   const bankPatterns = [
     [/招商银行|招行/, '招行'],
     [/中国农业银行|农业银行|农行|掌上银行/, '农行'],
@@ -285,6 +329,21 @@ function extractNote(fullText, appName, type) {
   }
   const tailMatch = fullText.match(/(?:您?账户|尾号|卡号后四位|末四位)\s*(\d{4})/);
   const tail = tailMatch ? tailMatch[1] : '';
+  const isWalletApp = /^(?:支付宝|alipay|微信|wechat)$/i.test(String(appName || '').trim());
+
+  if (!bankShort && isWalletApp) {
+    const isAlipay = /支付宝|alipay/i.test(appName);
+    const label = isAlipay ? '支付宝' : '微信';
+    if (type === 'income') {
+      if (/退款|退回/.test(fullText)) return `${label}退款`;
+      if (/转账/.test(fullText)) return `${label}收款`;
+      return `${label}入账`;
+    }
+    if (/转账/.test(fullText)) return `${label}转账`;
+    if (/红包/.test(fullText)) return `${label}红包`;
+    return `${label}支出`;
+  }
+
   const cardTag = (bankShort || appName || '银行卡') + tail;
 
   if (type === 'income') {
@@ -351,7 +410,7 @@ function extractMinuteStamp(text) {
 function isGenericNote(note) {
   const s = String(note || '').trim();
   if (!s || s.length < 2) return true;
-  if (/^(?:自动记账|支付成功|付款成功|消费|支出|扣款|支付宝快捷支付|微信快捷支付)/.test(s)) return true;
+  if (/^(?:自动记账|支付成功|付款成功|消费|支出|扣款|支付宝快捷支付|微信快捷支付|支付宝支出|支付宝转账|支付宝收款|支付宝入账|微信支出|微信转账|微信收款|微信入账)/.test(s)) return true;
   if (/(?:招行|农行|建行|工行|中行|银行卡)\d{0,4}\s*·\s*(?:消费|网联消费|快捷支付|网上支付|信用卡消费|银行卡消费|收款|收入)/.test(s)) return true;
   if (/您?尾号\s*\d{2,6}/.test(s)) return true;
   return false;
@@ -715,9 +774,21 @@ export default {
 
     if (path === '/api/debug') {
       const doc = await loadDoc(env);
+      const latestAutoRaw = (Array.isArray(doc.transactions) ? doc.transactions : [])
+        .filter(t => t && t.autoMeta && Array.isArray(t.autoMeta.rawTexts) && t.autoMeta.rawTexts.length)
+        .slice(0, 5)
+        .map(t => ({
+          id: t.id,
+          date: t.date,
+          amount: t.amount,
+          note: t.note,
+          pkgs: t.autoMeta.pkgs,
+          rawTexts: t.autoMeta.rawTexts
+        }));
       return jsonRes({
         ok: true,
         count: doc.transactions.length,
+        latestAutoRaw,
         recentLogs: Array.isArray(doc.recentLogs) ? doc.recentLogs : []
       });
     }
@@ -737,7 +808,7 @@ export default {
       const doc = await loadDoc(env);
       const parsed = parseNotificationText(combined, appName || title, ts, doc.customRules);
       if (!parsed.ok) {
-        appendIngestLog(doc, { time: cnTime, app: appName, title, body: bodyText.slice(0, 80), action: 'ignored', reason: parsed.reason });
+        appendIngestLog(doc, { time: cnTime, app: appName, title, body: bodyText.slice(0, 100), action: 'ignored', reason: parsed.reason });
         await saveDoc(env, doc);
         return jsonRes({ ok: true, action: 'ignored', reason: parsed.reason, summary: parsed.message });
       }
@@ -761,7 +832,7 @@ export default {
       const dup = findDuplicateTx(doc.transactions, inc, { isSyncMerge: false });
       if (dup) {
         const upgraded = mergeDuplicateTx(dup, inc);
-        appendIngestLog(doc, { time: cnTime, app: appName, amount: inc.amount, action: 'merged', upgraded, txId: dup.id, note: dup.note });
+        appendIngestLog(doc, { time: cnTime, app: appName, title, body: bodyText.slice(0, 100), amount: inc.amount, action: 'merged', upgraded, txId: dup.id, note: dup.note });
         await saveDoc(env, doc);
         return jsonRes({
           ok: true,
@@ -795,7 +866,7 @@ export default {
         }
       };
       doc.transactions.unshift(tx);
-      appendIngestLog(doc, { time: cnTime, app: appName, amount: tx.amount, type: tx.type, action: 'added', txId: tx.id, note: tx.note });
+      appendIngestLog(doc, { time: cnTime, app: appName, title, body: bodyText.slice(0, 100), amount: tx.amount, type: tx.type, action: 'added', txId: tx.id, note: tx.note });
       await saveDoc(env, doc);
 
       const sign = tx.type === 'income' ? '+' : '-';
