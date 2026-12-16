@@ -649,6 +649,10 @@ const SmartTextParser = (() => {
       const smsAt = fullText.match(/在([^,。;\n]{2,22}?)(?:消费|支出|刷卡|付款)/);
       if (smsAt) merchant = smsAt[1].trim();
     }
+    if (!merchant) {
+      const payTo = fullText.match(/(?:已成功向|成功向|已向|向)([^,。;\n]{2,24}?)(?:付款|支付|转账)/);
+      if (payTo) merchant = payTo[1].trim();
+    }
 
     // Multi-line OCR candidate extraction (strips decorative icons like "♥ 支付成功" & trailing inline prices like "幸运咖 ¥ 2.85")
     const ocrCandidates = [];
@@ -751,6 +755,267 @@ const SmartTextParser = (() => {
   }
 
   return { parse };
+})();
+
+/* ==================== ANDROID NOTIFICATION CROSS-CHANNEL DEDUP ==================== */
+const AutoNotifDedup = (() => {
+  'use strict';
+
+  const WALLET_PKGS = new Set(['com.tencent.mm', 'com.eg.android.AlipayGphone']);
+  const THIRD_PARTY_HINT_RE = /(?:支付宝|财付通|微信|网联|银联|快捷支付|网上支付|第三方支付|条码支付|花呗)/;
+  const GENERIC_NOTE_RE = /^(?:自动记账|支付成功|付款成功|消费|支出|扣款|快捷支付|网上支付|网联消费|银行卡消费|支付宝|微信支付|财付通|微信|花呗|储蓄卡|信用卡|动账提醒|交易提醒|支付通知|服务通知|微信支付凭证|你已支付|你已成功付款|交易完成|支取|转出|入账)$/;
+
+  const WINDOW_SAME_PKG_EXACT_MS = 25 * 1000;
+  const WINDOW_SAME_PKG_DOUBLE_MS = 25 * 1000;
+  const WINDOW_CROSS_CHANNEL_MS = 180 * 1000;
+  const WINDOW_CROSS_WITH_HINT_MS = 300 * 1000;
+
+  function inferChannel(item) {
+    if (item && (item.channel === 'wallet' || item.channel === 'bank')) return item.channel;
+    const pkg = String(item?.pkg || '');
+    if (WALLET_PKGS.has(pkg)) return 'wallet';
+    if (pkg) return 'bank';
+    const acct = String(item?.accountHint || '');
+    return (acct === '支付宝' || acct === '微信支付') ? 'wallet' : 'bank';
+  }
+
+  function isGenericNote(note) {
+    const s = String(note || '').trim();
+    if (!s || s.length < 2 || GENERIC_NOTE_RE.test(s)) return true;
+    if (/您?尾号\s*\d{2,6}/.test(s)) return true;
+    if (/^(?:招商|工商|建设|农业|中国|交通|邮储|平安|中信|光大|民生|浦发|兴业|广发|华夏|北京|上海|宁波)银行(?:\s*·\s*(?:账户|储蓄卡|信用卡|消费|支出|扣款|动账|交易).*)?$/.test(s)) return true;
+    return false;
+  }
+
+  function hasThirdPartyHint(text) {
+    return THIRD_PARTY_HINT_RE.test(String(text || ''));
+  }
+
+  function confScore(confidence, categoryId) {
+    const isOther = categoryId === 'other_exp' || categoryId === 'other_inc';
+    if (isOther) return 0;
+    if (confidence === 'high') return 3;
+    if (confidence === 'medium') return 2;
+    return 1;
+  }
+
+  function findDuplicate(existingTxs, incoming) {
+    let best = null;
+    let bestDt = Infinity;
+
+    for (const tx of existingTxs) {
+      if (!tx || tx.demo) continue;
+      if (tx.type !== incoming.parsed.type) continue;
+      if (Math.abs(Number(tx.amount) - Number(incoming.parsed.amount)) >= 0.005) continue;
+
+      const meta = tx.autoMeta;
+      const refTs = meta ? Number(meta.ts) : Number(tx.createdAt || 0);
+      if (!refTs || !Number.isFinite(refTs)) continue;
+
+      const dt = Math.abs(incoming.ts - refTs);
+      if (dt > WINDOW_CROSS_WITH_HINT_MS) continue;
+
+      if (meta) {
+        const pkgs = Array.isArray(meta.pkgs) ? meta.pkgs : [];
+        const channels = Array.isArray(meta.channels) ? meta.channels : [];
+        const rawTexts = Array.isArray(meta.rawTexts) ? meta.rawTexts : [];
+        const samePkg = incoming.pkg && pkgs.includes(incoming.pkg);
+
+        if (samePkg) {
+          const isExact = rawTexts.includes(incoming.rawShort);
+          if (isExact && dt <= WINDOW_SAME_PKG_EXACT_MS && dt < bestDt) {
+            best = tx; bestDt = dt;
+          } else if (!isExact && dt <= WINDOW_SAME_PKG_DOUBLE_MS && dt < bestDt) {
+            best = tx; bestDt = dt;
+          }
+          continue;
+        }
+
+        // Different package: merge wallet <-> bank (e.g. Alipay/WeChat + Bank card/SMS/UnionPay)
+        // or bank <-> bank (e.g. Bank App + Bank SMS + UnionPay), never wallet <-> wallet (WeChat <-> Alipay)
+        const txHasWallet = channels.includes('wallet');
+        const txHasBank = channels.includes('bank');
+        const allowCross =
+          (incoming.channel === 'bank' && (txHasWallet || txHasBank)) ||
+          (incoming.channel === 'wallet' && txHasBank && !txHasWallet);
+
+        if (!allowCross) continue;
+
+        const maxWin = (incoming.hasThirdPartyHint || meta.hasThirdPartyHint)
+          ? WINDOW_CROSS_WITH_HINT_MS
+          : WINDOW_CROSS_CHANNEL_MS;
+        if (dt <= maxWin && dt < bestDt) {
+          best = tx; bestDt = dt;
+        }
+      } else {
+        // Non-auto tx (e.g. manual / SmartPaste): suppress delayed bank echo for a just-recorded wallet payment
+        const txIsWalletAcct = tx.account === '支付宝' || tx.account === '微信支付';
+        if (incoming.channel === 'bank' && txIsWalletAcct) {
+          const maxWin = incoming.hasThirdPartyHint ? WINDOW_CROSS_WITH_HINT_MS : WINDOW_CROSS_CHANNEL_MS;
+          if (dt <= maxWin && dt < bestDt) {
+            best = tx; bestDt = dt;
+          }
+        }
+      }
+    }
+
+    return best;
+  }
+
+  function mergeIntoExisting(existing, incoming) {
+    let upgraded = false;
+    if (!existing.autoMeta) {
+      existing.autoMeta = {
+        ts: Number(existing.createdAt || incoming.ts),
+        lastTs: incoming.ts,
+        channels: (existing.account === '支付宝' || existing.account === '微信支付') ? ['wallet'] : ['bank'],
+        pkgs: [],
+        rawTexts: [],
+        confidence: (existing.categoryId === 'other_exp' || existing.categoryId === 'other_inc') ? 'low' : 'medium',
+        hasThirdPartyHint: false
+      };
+    }
+
+    const meta = existing.autoMeta;
+    const prevHadWallet = meta.channels.includes('wallet');
+    if (incoming.pkg && !meta.pkgs.includes(incoming.pkg)) meta.pkgs.push(incoming.pkg);
+    if (incoming.channel && !meta.channels.includes(incoming.channel)) meta.channels.push(incoming.channel);
+    if (incoming.rawShort && !meta.rawTexts.includes(incoming.rawShort)) {
+      meta.rawTexts.push(incoming.rawShort);
+      if (meta.rawTexts.length > 4) meta.rawTexts.shift();
+    }
+    meta.lastTs = Math.max(Number(meta.lastTs || 0), incoming.ts);
+    if (incoming.hasThirdPartyHint) meta.hasThirdPartyHint = true;
+
+    const exScore = confScore(meta.confidence, existing.categoryId);
+    const inScore = confScore(incoming.parsed.confidence, incoming.parsed.categoryId);
+
+    // If bank notification arrived first and wallet notification (Alipay/WeChat) arrived second,
+    // upgrade account/merchant/category using the richer wallet info.
+    if (incoming.channel === 'wallet' && !prevHadWallet) {
+      if (incoming.parsed.account && incoming.parsed.account !== existing.account) {
+        existing.account = incoming.parsed.account;
+        upgraded = true;
+      }
+      if (!isGenericNote(incoming.parsed.note)) {
+        existing.note = incoming.parsed.note;
+        upgraded = true;
+      }
+    } else if ((isGenericNote(existing.note) || (exScore === 0 && inScore > 0)) && !isGenericNote(incoming.parsed.note)) {
+      existing.note = incoming.parsed.note;
+      upgraded = true;
+    }
+
+    if (inScore > exScore) {
+      existing.categoryId = incoming.parsed.categoryId;
+      meta.confidence = incoming.parsed.confidence;
+      upgraded = true;
+    }
+
+    return upgraded;
+  }
+
+  function processBatch(existingTxs, rawItems, parseFn, makeIdFn, opts = {}) {
+    const autoSave = opts.autoSave !== false;
+    const prepared = [];
+
+    for (let i = 0; i < rawItems.length; i++) {
+      const item = rawItems[i];
+      const combined = [item.title || '', item.text || ''].filter(Boolean).join('\n').trim();
+      if (!combined) continue;
+      const ts = Number(item.timestamp) || Date.now();
+      const parsed = parseFn(combined, item, ts);
+      if (!parsed || !parsed.ok) continue;
+      prepared.push({
+        idx: i,
+        item,
+        ts,
+        pkg: String(item.pkg || ''),
+        channel: inferChannel(item),
+        rawText: combined,
+        rawShort: combined.slice(0, 120),
+        hasThirdPartyHint: hasThirdPartyHint(combined),
+        parsed
+      });
+    }
+
+    // Sort chronologically; when a wallet alert and bank alert arrive within 15s of each other,
+    // process the wallet alert first so its merchant & payment channel take priority cleanly.
+    prepared.sort((a, b) => {
+      const diff = a.ts - b.ts;
+      if (Math.abs(diff) <= 15000 && a.channel !== b.channel) {
+        return a.channel === 'wallet' ? -1 : 1;
+      }
+      return diff || (a.idx - b.idx);
+    });
+
+    let addedCount = 0;
+    let mergedCount = 0;
+    let upgradedCount = 0;
+    let lastTxId = null;
+    let firstForConfirm = null;
+
+    if (!autoSave) {
+      // In confirm-modal mode, skip items that duplicate an already-saved transaction and pick the richest wallet item first
+      const confirmCandidates = [];
+      for (const inc of prepared) {
+        if (findDuplicate(existingTxs, inc)) {
+          mergedCount++;
+          continue;
+        }
+        // Also deduplicate within the pending confirm batch itself
+        const dupInBatch = confirmCandidates.some(prev => {
+          if (prev.parsed.type !== inc.parsed.type) return false;
+          if (Math.abs(prev.parsed.amount - inc.parsed.amount) >= 0.005) return false;
+          if (Math.abs(prev.ts - inc.ts) > WINDOW_CROSS_WITH_HINT_MS) return false;
+          return prev.pkg === inc.pkg || prev.channel === 'bank' || inc.channel === 'bank';
+        });
+        if (dupInBatch) {
+          mergedCount++;
+          continue;
+        }
+        confirmCandidates.push(inc);
+      }
+      if (confirmCandidates.length) firstForConfirm = confirmCandidates[0].rawText;
+      return { addedCount, mergedCount, upgradedCount, lastTxId, firstForConfirm };
+    }
+
+    for (const inc of prepared) {
+      const dup = findDuplicate(existingTxs, inc);
+      if (dup) {
+        const didUpgrade = mergeIntoExisting(dup, inc);
+        mergedCount++;
+        if (didUpgrade) upgradedCount++;
+        continue;
+      }
+      const tx = {
+        id: makeIdFn(),
+        date: inc.parsed.date,
+        type: inc.parsed.type,
+        categoryId: inc.parsed.categoryId,
+        amount: inc.parsed.amount,
+        account: inc.parsed.account || inc.item.accountHint || opts.defaultAccount || '微信支付',
+        note: inc.parsed.note || inc.item.title || '自动记账',
+        createdAt: inc.ts,
+        autoMeta: {
+          ts: inc.ts,
+          lastTs: inc.ts,
+          channels: [inc.channel],
+          pkgs: inc.pkg ? [inc.pkg] : [],
+          rawTexts: [inc.rawShort],
+          confidence: inc.parsed.confidence || 'low',
+          hasThirdPartyHint: inc.hasThirdPartyHint
+        }
+      };
+      existingTxs.unshift(tx);
+      lastTxId = tx.id;
+      addedCount++;
+    }
+
+    return { addedCount, mergedCount, upgradedCount, lastTxId, firstForConfirm };
+  }
+
+  return { inferChannel, isGenericNote, hasThirdPartyHint, findDuplicate, mergeIntoExisting, processBatch };
 })();
 
 /* ==================== MAIN APPLICATION ==================== */
@@ -1382,7 +1647,7 @@ const SmartTextParser = (() => {
   }
 
   function addTx(d) {
-    const tx = { id:genId(), date:d.date, type:d.type, categoryId:d.categoryId, amount:Math.round(Number(d.amount)*100)/100, account:d.account||ui.lastAccount, note:(d.note||'').trim() };
+    const tx = { id:genId(), date:d.date, type:d.type, categoryId:d.categoryId, amount:Math.round(Number(d.amount)*100)/100, account:d.account||ui.lastAccount, note:(d.note||'').trim(), createdAt:Date.now() };
     ui.lastAccount = tx.account; state.transactions.unshift(tx);
     const dt = parseDate(tx.date); ui.year = dt.getFullYear(); ui.month = dt.getMonth();
     saveState(); renderAll(); toast(`已记入${tx.type==='expense'?'支出':'收入'} ${fmtMoney(tx.amount)} 喵～`);
@@ -1628,47 +1893,39 @@ const SmartTextParser = (() => {
           const list = JSON.parse(raw);
           if (Array.isArray(list) && list.length) {
             const autoSave = typeof ab.isAutoRecordNotifications === 'function' ? Boolean(ab.isAutoRecordNotifications()) : true;
-            let addedCount = 0;
-            let lastTxId = null;
-            let firstForConfirm = null;
-            for (const item of list) {
-              const combined = [item.title || '', item.text || ''].filter(Boolean).join('\n');
-              const parsed = SmartTextParser.parse(combined, {
+            if (autoSave && state.isDemo) {
+              state.transactions = state.transactions.filter(t => !t.demo);
+              state.isDemo = false;
+            }
+            const res = AutoNotifDedup.processBatch(
+              state.transactions,
+              list,
+              (combined, item, ts) => SmartTextParser.parse(combined, {
                 categories: state.categories,
                 customRules: state.customRules,
                 defaultAccount: item.accountHint || ui.lastAccount,
-                now: item.timestamp ? new Date(item.timestamp) : new Date()
-              });
-              if (!parsed.ok) continue;
-              if (!autoSave) {
-                if (!firstForConfirm) firstForConfirm = combined;
-                continue;
-              }
-              if (state.isDemo) { state.transactions = state.transactions.filter(t => !t.demo); state.isDemo = false; }
-              const tx = {
-                id: genId(),
-                date: parsed.date,
-                type: parsed.type,
-                categoryId: parsed.categoryId,
-                amount: parsed.amount,
-                account: parsed.account || item.accountHint || ui.lastAccount,
-                note: parsed.note || item.title || '自动记账'
-              };
-              state.transactions.unshift(tx);
-              lastTxId = tx.id;
-              addedCount++;
-            }
-            if (addedCount > 0) {
+                now: new Date(ts)
+              }),
+              genId,
+              { autoSave, defaultAccount: ui.lastAccount }
+            );
+            if (res.addedCount > 0) {
               const now = new Date(); ui.year = now.getFullYear(); ui.month = now.getMonth();
               saveState(); renderAll();
-              if (addedCount === 1 && lastTxId) {
-                const oneId = lastTxId;
-                toast('小猫已自动记入 1 笔支付通知喵～', () => delTx(oneId));
+              const dedupHint = res.mergedCount > 0 ? `（已自动合并 ${res.mergedCount} 条同订单重复提醒）` : '';
+              if (res.addedCount === 1 && res.lastTxId) {
+                const oneId = res.lastTxId;
+                toast(`小猫已自动记入 1 笔支付通知${dedupHint}喵～`, () => delTx(oneId));
               } else {
-                toast(`小猫已自动记入 ${addedCount} 笔支付通知喵～`);
+                toast(`小猫已自动记入 ${res.addedCount} 笔支付通知${dedupHint}喵～`);
               }
-            } else if (firstForConfirm) {
-              applySmartText(firstForConfirm, true);
+            } else if (res.firstForConfirm) {
+              applySmartText(res.firstForConfirm, true);
+            } else if (res.mergedCount > 0) {
+              if (autoSave) { saveState(); renderAll(); }
+              toast(res.upgradedCount > 0
+                ? `已自动合并 ${res.mergedCount} 条同订单重复通知并补全商户信息喵～`
+                : `已自动拦截 ${res.mergedCount} 条同订单重复银行/支付提醒，未重复记账喵～`);
             }
           }
         } catch (e) {}

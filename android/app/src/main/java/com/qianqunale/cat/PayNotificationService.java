@@ -11,20 +11,24 @@ import org.json.JSONObject;
 
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
  * Local-only NotificationListenerService that captures payment/receipt alerts
  * from WeChat, Alipay, UnionPay, SMS, and major Chinese banking apps and queues
- * them in SharedPreferences for SmartTextParser inside the app.
+ * them in SharedPreferences for SmartTextParser + cross-channel dedup inside the app.
  */
 public class PayNotificationService extends NotificationListenerService {
     public static final String PREFS_NAME = "qianqunale_notif_queue";
     public static final String KEY_QUEUE = "pending_items";
     public static final String KEY_AUTO_SAVE = "auto_save_enabled";
     private static final int MAX_QUEUE_SIZE = 50;
-    private static final long DEDUP_WINDOW_MS = 30_000L;
+    private static final long EXACT_DEDUP_WINDOW_MS = 25_000L;
+    private static final int MAX_RECENT_KEYS = 20;
 
     private static final String PKG_WECHAT = "com.tencent.mm";
     private static final String PKG_ALIPAY = "com.eg.android.AlipayGphone";
@@ -37,17 +41,24 @@ public class PayNotificationService extends NotificationListenerService {
             "com.hihonor.mms",
             "com.huawei.mms",
             "com.miui.mms",
+            "com.xiaomi.mms",
             "com.coloros.mms",
             "com.vivo.mms",
+            "com.mipay.wallet",
             "cmb.pb",
+            "com.cmbchina.ccd.pluto.cmbActivity",
             "com.icbc",
+            "com.icbc.elife",
             "com.chinamworld.main",
             "com.android.bankabc",
             "com.chinamworld.bocmbci",
             "com.bankcomm.Bankcomm",
+            "com.bankcomm.maidanba",
             "com.pingan.paces.ccms",
+            "com.pingan.pocketbank",
             "com.ecitic.bank.mobile",
             "com.spdbccc.app",
+            "com.spdb.mobilebank.per",
             "com.cib.cibmb",
             "com.cebbank.mobile.cemb",
             "cn.com.cmbc.newmbank",
@@ -57,12 +68,11 @@ public class PayNotificationService extends NotificationListenerService {
 
     private static final Pattern AMOUNT_RE = Pattern.compile("(?:[¥￥]\\s*\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?|\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?\\s*元|人民币\\s*\\d+)");
     private static final Pattern WECHAT_PAY_RE = Pattern.compile("(微信支付|微信收款|服务通知|支付成功|付款成功|已支付|收款到账|已存入零钱|扣费成功|向.+付款|转账收款)");
-    private static final Pattern ALIPAY_PAY_RE = Pattern.compile("(支付成功|付款成功|成功付款|你已付款|已支付|收款|消费|支出|扣款|花呗|余额宝|到账|动账提醒|交易提醒)");
-    private static final Pattern BANK_PAY_RE = Pattern.compile("(消费|支出|支取|扣款|扣费|入账|收入|到账|转出|转入|工资|尾号\\d{4})");
-    private static final Pattern PROMO_NOISE_RE = Pattern.compile("(最高领|免费领|红包待使用|点击领取|抽奖|理财推荐|额度提升|借款|贷款|广告|立即查看优惠|待领取)");
+    private static final Pattern ALIPAY_PAY_RE = Pattern.compile("(支付成功|付款成功|成功付款|你已付款|已支付|向.+付款|付款[¥￥]?\\d|收款|消费|支出|扣款|花呗|余额宝|到账|动账提醒|交易提醒)");
+    private static final Pattern BANK_PAY_RE = Pattern.compile("(消费|支出|支取|扣款|扣费|快捷支付|网上支付|入账|收入|到账|转出|转入|工资|尾号\\d{4})");
+    private static final Pattern PROMO_NOISE_RE = Pattern.compile("(最高领|免费领|红包待使用|点击领取|抽奖|理财推荐|额度提升|借款|贷款|广告|立即查看优惠|待领取|账单已出|还款提醒|最后还款日|账单金额|本月账单|待还金额|应还金额|信用卡账单)");
 
-    private String lastDedupKey = "";
-    private long lastDedupTime = 0L;
+    private final LinkedHashMap<String, Long> recentExactKeys = new LinkedHashMap<>();
 
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
@@ -98,32 +108,58 @@ public class PayNotificationService extends NotificationListenerService {
         if (PROMO_NOISE_RE.matcher(combined).find()) return;
 
         String accountHint = "微信支付";
+        String channel = "bank";
         if (isWechat) {
             if (!WECHAT_PAY_RE.matcher(combined).find()) return;
             accountHint = "微信支付";
+            channel = "wallet";
         } else if (isAlipay) {
             if (!ALIPAY_PAY_RE.matcher(combined).find()) return;
             accountHint = "支付宝";
+            channel = "wallet";
         } else if (isUnionPay) {
             if (!BANK_PAY_RE.matcher(combined).find() && !ALIPAY_PAY_RE.matcher(combined).find()) return;
             accountHint = combined.contains("信用卡") ? "信用卡" : "储蓄卡";
+            channel = "bank";
         } else {
             if (!BANK_PAY_RE.matcher(combined).find()) return;
             accountHint = combined.contains("信用卡") ? "信用卡" : "储蓄卡";
+            channel = "bank";
         }
 
         long now = System.currentTimeMillis();
         String dedupKey = pkg + "|" + title + "|" + text;
-        if (dedupKey.equals(lastDedupKey) && (now - lastDedupTime) < DEDUP_WINDOW_MS) {
+        if (isRecentExactDuplicate(dedupKey, now)) {
             return;
         }
-        lastDedupKey = dedupKey;
-        lastDedupTime = now;
 
-        enqueueNotification(pkg, title, text, accountHint, now);
+        enqueueNotification(pkg, channel, title, text, accountHint, now);
     }
 
-    private synchronized void enqueueNotification(String pkg, String title, String text, String accountHint, long ts) {
+    private synchronized boolean isRecentExactDuplicate(String key, long now) {
+        Iterator<Map.Entry<String, Long>> it = recentExactKeys.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String, Long> e = it.next();
+            if ((now - e.getValue()) > EXACT_DEDUP_WINDOW_MS) {
+                it.remove();
+            }
+        }
+        Long prev = recentExactKeys.get(key);
+        if (prev != null && (now - prev) <= EXACT_DEDUP_WINDOW_MS) {
+            return true;
+        }
+        recentExactKeys.put(key, now);
+        while (recentExactKeys.size() > MAX_RECENT_KEYS) {
+            Iterator<String> kIt = recentExactKeys.keySet().iterator();
+            if (kIt.hasNext()) {
+                kIt.next();
+                kIt.remove();
+            }
+        }
+        return false;
+    }
+
+    private synchronized void enqueueNotification(String pkg, String channel, String title, String text, String accountHint, long ts) {
         try {
             SharedPreferences sp = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
             String raw = sp.getString(KEY_QUEUE, "[]");
@@ -131,6 +167,7 @@ public class PayNotificationService extends NotificationListenerService {
 
             JSONObject obj = new JSONObject();
             obj.put("pkg", pkg);
+            obj.put("channel", channel);
             obj.put("title", title);
             obj.put("text", text);
             obj.put("accountHint", accountHint);
