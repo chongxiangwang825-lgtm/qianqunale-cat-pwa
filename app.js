@@ -828,6 +828,42 @@ const AutoNotifDedup = (() => {
   const WINDOW_CROSS_CHANNEL_MS = 180 * 1000;
   const WINDOW_CROSS_WITH_HINT_MS = 300 * 1000;
 
+  const BANK_ID_PATTERNS = [
+    [/招商银行|招行|cmb\.pb|95555/i, 'cmb'],
+    [/中国农业银行|农业银行|农行|掌上银行|android\.bankabc|95599/i, 'abc'],
+    [/中国建设银行|建设银行|建行|龙卡|chinamworld\.main|95533/i, 'ccb'],
+    [/中国工商银行|工商银行|工行|icbc|95588/i, 'icbc'],
+    [/中国银行|中行|chinamworld\.bocmbci|95566/i, 'boc'],
+    [/交通银行|交行|bankcomm|95559/i, 'comm'],
+    [/邮储银行|邮政储蓄|psbc|95580/i, 'psbc'],
+    [/平安银行|pingan|95511/i, 'pingan'],
+    [/浦发银行|spdb|95528/i, 'spdb'],
+    [/中信银行|citic|95558/i, 'citic'],
+    [/光大银行|cebbank|95595/i, 'ceb'],
+    [/兴业银行|cib|95561/i, 'cib'],
+    [/民生银行|cmbc|95568/i, 'cmbc'],
+    [/广发银行|cgb|95508/i, 'cgb'],
+    [/华夏银行|hxb|95577/i, 'hxb']
+  ];
+
+  function detectBankId(pkg, text) {
+    const hay = `${pkg || ''}\n${text || ''}`;
+    for (const [re, id] of BANK_ID_PATTERNS) {
+      if (re.test(hay)) return id;
+    }
+    return '';
+  }
+
+  function extractCardTail(text) {
+    const m = String(text || '').match(/(?:您?账户|尾号|卡号后四位|末四位)\s*(\d{4})/);
+    return m ? m[1] : '';
+  }
+
+  function extractMinuteStamp(text) {
+    const m = String(text || '').match(/(\d{1,2})月(\d{1,2})[日号]\s*(\d{1,2})[:时](\d{2})/);
+    return m ? `${Number(m[1])}-${Number(m[2])} ${String(m[3]).padStart(2, '0')}:${m[4]}` : '';
+  }
+
   function inferChannel(item) {
     if (item && (item.channel === 'wallet' || item.channel === 'bank')) return item.channel;
     const pkg = String(item?.pkg || '');
@@ -858,6 +894,9 @@ const AutoNotifDedup = (() => {
   }
 
   function findDuplicate(existingTxs, incoming) {
+    const incBankId = detectBankId(incoming.pkg, incoming.rawShort);
+    const incTail = extractCardTail(incoming.rawShort);
+    const incStamp = extractMinuteStamp(incoming.rawShort);
     let best = null;
     let bestDt = Infinity;
 
@@ -877,9 +916,15 @@ const AutoNotifDedup = (() => {
         const pkgs = Array.isArray(meta.pkgs) ? meta.pkgs : [];
         const channels = Array.isArray(meta.channels) ? meta.channels : [];
         const rawTexts = Array.isArray(meta.rawTexts) ? meta.rawTexts : [];
+        const exBankId = meta.bankId || detectBankId(pkgs.join(' '), rawTexts.join('\n') + '\n' + (tx.note || ''));
+        const exTail = meta.cardTail || extractCardTail(rawTexts.join('\n') + '\n' + (tx.note || ''));
+        const exStamp = extractMinuteStamp(rawTexts.join('\n'));
+        if (exTail && incTail && exTail !== incTail) continue;
+
         const samePkg = incoming.pkg && pkgs.includes(incoming.pkg);
 
         if (samePkg) {
+          if (exStamp && incStamp && exStamp !== incStamp) continue;
           const isExact = rawTexts.includes(incoming.rawShort);
           if (isExact && dt <= WINDOW_SAME_PKG_EXACT_MS && dt < bestDt) {
             best = tx; bestDt = dt;
@@ -890,12 +935,21 @@ const AutoNotifDedup = (() => {
         }
 
         // Different package: merge wallet <-> bank (e.g. Alipay/WeChat + Bank card/SMS/UnionPay)
-        // or bank <-> bank (e.g. Bank App + Bank SMS + UnionPay), never wallet <-> wallet (WeChat <-> Alipay)
+        // or bank <-> bank ONLY when same bank/SMS (never merge CMB with ABC/CCB!), never wallet <-> wallet
         const txHasWallet = channels.includes('wallet');
         const txHasBank = channels.includes('bank');
-        const allowCross =
-          (incoming.channel === 'bank' && (txHasWallet || txHasBank)) ||
-          (incoming.channel === 'wallet' && txHasBank && !txHasWallet);
+        let allowCross = false;
+        if (incoming.channel === 'wallet' && txHasBank && !txHasWallet) {
+          allowCross = true;
+        } else if (incoming.channel === 'bank') {
+          if (txHasWallet && !txHasBank) {
+            allowCross = true;
+          } else if (txHasBank) {
+            const banksConflict = Boolean(exBankId && incBankId && exBankId !== incBankId);
+            const stampsConflict = Boolean(exStamp && incStamp && exStamp !== incStamp);
+            if (!banksConflict && !stampsConflict) allowCross = true;
+          }
+        }
 
         if (!allowCross) continue;
 
@@ -929,6 +983,8 @@ const AutoNotifDedup = (() => {
         channels: (existing.account === '支付宝' || existing.account === '微信支付') ? ['wallet'] : ['bank'],
         pkgs: [],
         rawTexts: [],
+        bankId: '',
+        cardTail: '',
         confidence: (existing.categoryId === 'other_exp' || existing.categoryId === 'other_inc') ? 'low' : 'medium',
         hasThirdPartyHint: false
       };
@@ -936,8 +992,12 @@ const AutoNotifDedup = (() => {
 
     const meta = existing.autoMeta;
     const prevHadWallet = meta.channels.includes('wallet');
+    const incBankId = detectBankId(incoming.pkg, incoming.rawShort);
+    const incTail = extractCardTail(incoming.rawShort);
     if (incoming.pkg && !meta.pkgs.includes(incoming.pkg)) meta.pkgs.push(incoming.pkg);
     if (incoming.channel && !meta.channels.includes(incoming.channel)) meta.channels.push(incoming.channel);
+    if (incBankId && !meta.bankId) meta.bankId = incBankId;
+    if (incTail && !meta.cardTail) meta.cardTail = incTail;
     if (incoming.rawShort && !meta.rawTexts.includes(incoming.rawShort)) {
       meta.rawTexts.push(incoming.rawShort);
       if (meta.rawTexts.length > 4) meta.rawTexts.shift();
@@ -1504,14 +1564,60 @@ const AutoNotifDedup = (() => {
     g.innerHTML = cards.map(c=>`<div class="p-3.5 rounded-2xl border space-y-1.5" style="background:var(--cat-subtle); border-color:var(--cat-divider);"><span class="inline-block text-xs px-2.5 py-0.5 rounded-full font-semibold ${c.cls}">${esc(c.tag)}</span><div class="text-sm font-bold tabular-nums pt-0.5">${esc(c.title)}</div><p class="text-xs text-[var(--muted-foreground)] leading-relaxed">${esc(c.body)}</p></div>`).join('');
   }
 
+  function txSortTs(t) {
+    if (!t) return 0;
+    const direct = Number((t.autoMeta && t.autoMeta.ts) || t.createdAt || 0);
+    if (Number.isFinite(direct) && direct > 1e12) return direct;
+    const id = String(t.id || '');
+    const mSep = id.match(/^tx_([a-z0-9]{8,9})_/i);
+    if (mSep) {
+      const v = parseInt(mSep[1], 36);
+      if (Number.isFinite(v) && v > 1e12 && v < 4e12) return v;
+    }
+    const mCloud = id.match(/^tx_(?:c_)?([a-z0-9]{8})/i);
+    if (mCloud) {
+      const v = parseInt(mCloud[1], 36);
+      if (Number.isFinite(v) && v > 1e12 && v < 4e12) return v;
+    }
+    return 0;
+  }
+
+  function txTimeLabel(t) {
+    const ts = Number(t && t.autoMeta && t.autoMeta.ts);
+    if (!Number.isFinite(ts) || ts <= 1e12) return '';
+    const d = new Date(ts);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+
+  function cmpTxDateDesc(a, b) {
+    const dc = String(b.date || '').localeCompare(String(a.date || ''));
+    if (dc !== 0) return dc;
+    const td = txSortTs(b) - txSortTs(a);
+    if (td !== 0) return td;
+    return String(b.id || '').localeCompare(String(a.id || ''));
+  }
+
+  function cmpTxDateAsc(a, b) {
+    const dc = String(a.date || '').localeCompare(String(b.date || ''));
+    if (dc !== 0) return dc;
+    const td = txSortTs(a) - txSortTs(b);
+    if (td !== 0) return td;
+    return String(a.id || '').localeCompare(String(b.id || ''));
+  }
+
   function txRowHtml(t, showDate=false) {
     const cat = getCat(t.categoryId), inc = t.type==='income';
+    const tm = txTimeLabel(t);
+    const metaParts = [];
+    if (showDate) metaParts.push(`${esc(t.date)} ${wkCN(t.date)}`);
+    if (tm) metaParts.push(tm);
+    metaParts.push(esc(t.account || '微信支付'));
     return `<div class="group flex items-center justify-between gap-3 py-2.5 px-2 -mx-2 rounded-xl surface-hover transition">
       <div class="flex items-center gap-3 min-w-0">
         <div class="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style="background:color-mix(in srgb,var(${cat.color}) 15%,transparent);color:var(${cat.color});">${iconSvg(cat.icon,15)}</div>
         <div class="min-w-0">
           <div class="flex items-center gap-2"><span class="text-sm font-medium truncate">${esc(t.note||cat.name)}</span><span class="text-xs px-2 py-0.5 rounded-full surface-subtle text-[var(--muted-foreground)] shrink-0">${esc(cat.name)}</span></div>
-          <div class="text-xs text-[var(--muted-foreground)] mt-0.5 tabular-nums">${showDate?`${esc(t.date)} ${wkCN(t.date)} · `:''}${esc(t.account||'微信支付')}</div>
+          <div class="text-xs text-[var(--muted-foreground)] mt-0.5 tabular-nums">${metaParts.join(' · ')}</div>
         </div>
       </div>
       <div class="flex items-center gap-2 shrink-0">
@@ -1528,7 +1634,7 @@ const AutoNotifDedup = (() => {
 
   function renderRecent(mTxs) {
     const el = document.getElementById('recent-list');
-    const list = [...mTxs].sort((a,b)=>b.date.localeCompare(a.date)||b.id.localeCompare(a.id)).slice(0,6);
+    const list = [...mTxs].sort(cmpTxDateDesc).slice(0,6);
     el.innerHTML = list.length ? list.map(t=>txRowHtml(t,true)).join('') : `<div class="py-6 text-center text-xs text-[var(--muted-foreground)]">本月暂无记录</div>`;
     bindRows(el);
   }
@@ -1556,7 +1662,7 @@ const AutoNotifDedup = (() => {
       list = list.filter(t=>(t.note||'').toLowerCase().includes(kw)||getCat(t.categoryId).name.toLowerCase().includes(kw)||(t.account||'').toLowerCase().includes(kw)||String(t.amount).includes(kw));
     }
     const s = ui.filters.sort;
-    list.sort((a,b) => s==='amount_desc'?b.amount-a.amount:(s==='amount_asc'?a.amount-b.amount:(s==='date_asc'?a.date.localeCompare(b.date):b.date.localeCompare(a.date)||b.id.localeCompare(a.id))));
+    list.sort((a,b) => s==='amount_desc'?b.amount-a.amount:(s==='amount_asc'?a.amount-b.amount:(s==='date_asc'?cmpTxDateAsc(a,b):cmpTxDateDesc(a,b))));
 
     document.getElementById('ledger-summary-bar').innerHTML = `<span>共 <strong class="text-[var(--foreground)]">${list.length}</strong> 笔</span><span>支出 <strong class="text-[var(--foreground)]">${fmtMoney(sumType(list,'expense'))}</strong> · 收入 <strong style="color:var(--cat-success);">${fmtMoney(sumType(list,'income'))}</strong></span>`;
     const gEl = document.getElementById('ledger-groups');

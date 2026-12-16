@@ -76,7 +76,7 @@ function extractToken(request, url, bodyObj) {
 }
 
 function genTxId() {
-  return 'tx_c_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  return 'tx_' + Date.now().toString(36) + 'c' + Math.random().toString(36).slice(2, 6);
 }
 
 /* ==================== CHINESE BANK / WALLET NOTIFICATION PARSER ==================== */
@@ -212,6 +212,37 @@ function inferChannel(appName, text) {
   return 'bank';
 }
 
+const BANK_ID_PATTERNS = [
+  [/招商银行|招行|cmb\.pb|95555/i, 'cmb'],
+  [/中国农业银行|农业银行|农行|掌上银行|android\.bankabc|95599/i, 'abc'],
+  [/中国建设银行|建设银行|建行|龙卡|chinamworld\.main|95533/i, 'ccb'],
+  [/中国工商银行|工商银行|工行|icbc|95588/i, 'icbc'],
+  [/中国银行|中行|chinamworld\.bocmbci|95566/i, 'boc'],
+  [/交通银行|交行|bankcomm|95559/i, 'comm'],
+  [/邮储银行|邮政储蓄|psbc|95580/i, 'psbc'],
+  [/平安银行|pingan|95511/i, 'pingan'],
+  [/浦发银行|spdb|95528/i, 'spdb'],
+  [/中信银行|citic|95558/i, 'citic'],
+  [/光大银行|cebbank|95595/i, 'ceb'],
+  [/兴业银行|cib|95561/i, 'cib'],
+  [/民生银行|cmbc|95568/i, 'cmbc'],
+  [/广发银行|cgb|95508/i, 'cgb'],
+  [/华夏银行|hxb|95577/i, 'hxb']
+];
+
+function detectBankId(appName, text) {
+  const hay = `${appName || ''}\n${text || ''}`;
+  for (const [re, id] of BANK_ID_PATTERNS) {
+    if (re.test(hay)) return id;
+  }
+  return '';
+}
+
+function extractCardTail(text) {
+  const m = String(text || '').match(/(?:您?账户|尾号|卡号后四位|末四位)\s*(\d{4})/);
+  return m ? m[1] : '';
+}
+
 function extractNote(fullText, appName, type) {
   // 1. Explicit merchant in parens (e.g. "消费人民币68.00元(麦当劳)" or "(支付宝-幸运咖)")
   const smsParen = fullText.match(/(?:消费|支出|支取|支付|付款)[^\n(]{0,22}\(([^)]{2,30})\)/);
@@ -298,6 +329,8 @@ function parseNotificationText(rawText, appName, tsMs, customRules) {
     categoryId: cls.categoryId,
     confidence: cls.confidence,
     channel: inferChannel(appName, normalized),
+    bankId: detectBankId(appName, normalized),
+    cardTail: extractCardTail(normalized),
     hasThirdPartyHint: /(?:支付宝|财付通|微信|网联|银联|快捷支付|网上支付|第三方支付|条码支付|花呗)/.test(normalized),
     rawShort: normalized.slice(0, 120)
   };
@@ -305,10 +338,15 @@ function parseNotificationText(rawText, appName, tsMs, customRules) {
 
 /* ==================== CROSS-CHANNEL DEDUP & BIDIRECTIONAL SYNC MERGE ==================== */
 
-const WINDOW_SAME_SRC_EXACT_MS = 25 * 1000;
-const WINDOW_SAME_SRC_STAMPED_MS = 24 * 60 * 60 * 1000; // notifications containing exact MM月DD日HH:mm
+const WINDOW_SAME_SRC_RETRY_MS = 3 * 1000;   // iOS/network exact duplicate retry within 3s
+const WINDOW_SYNC_EXACT_MS = 120 * 1000;     // cross-device sync exact duplicate window
 const WINDOW_CROSS_MS = 180 * 1000;
 const WINDOW_CROSS_HINT_MS = 300 * 1000;
+
+function extractMinuteStamp(text) {
+  const m = String(text || '').match(/(\d{1,2})月(\d{1,2})[日号]\s*(\d{1,2})[:时](\d{2})/);
+  return m ? `${Number(m[1])}-${Number(m[2])} ${pad2(m[3])}:${m[4]}` : '';
+}
 
 function isGenericNote(note) {
   const s = String(note || '').trim();
@@ -326,8 +364,11 @@ function confScore(confidence, categoryId) {
   return 1;
 }
 
-function findDuplicateTx(existingTxs, inc) {
-  const hasMinuteStamp = /\d{1,2}月\d{1,2}[日号]\s*\d{1,2}[:时]\d{2}/.test(inc.rawShort);
+function findDuplicateTx(existingTxs, inc, opts = {}) {
+  const isSyncMerge = Boolean(opts && opts.isSyncMerge);
+  const incBankId = inc.bankId || detectBankId(inc.srcKey, inc.rawShort);
+  const incTail = inc.cardTail || extractCardTail(inc.rawShort);
+  const incStamp = extractMinuteStamp(inc.rawShort);
   let best = null;
   let bestDt = Infinity;
 
@@ -345,26 +386,43 @@ function findDuplicateTx(existingTxs, inc) {
       const pkgs = Array.isArray(meta.pkgs) ? meta.pkgs : [];
       const channels = Array.isArray(meta.channels) ? meta.channels : [];
       const rawTexts = Array.isArray(meta.rawTexts) ? meta.rawTexts : [];
-      const isExact = rawTexts.includes(inc.rawShort);
+      const isExact = Boolean(inc.rawShort) && rawTexts.includes(inc.rawShort);
+      const exBankId = meta.bankId || detectBankId(pkgs.join(' '), rawTexts.join('\n') + '\n' + (tx.note || ''));
+      const exTail = meta.cardTail || extractCardTail(rawTexts.join('\n') + '\n' + (tx.note || ''));
 
-      if (isExact && dt <= (hasMinuteStamp ? WINDOW_SAME_SRC_STAMPED_MS : WINDOW_SAME_SRC_EXACT_MS) && dt < bestDt) {
-        best = tx; bestDt = dt;
-        continue;
-      }
+      // Never merge two notifications from clearly different cards of the same/different bank
+      if (exTail && incTail && exTail !== incTail) continue;
 
-      const sameSrc = inc.srcKey && pkgs.includes(inc.srcKey);
+      const sameSrc = Boolean(inc.srcKey) && pkgs.includes(inc.srcKey);
       if (sameSrc) {
-        if (dt <= WINDOW_SAME_SRC_EXACT_MS && dt < bestDt) {
+        // On direct iOS /api/ingest, iOS never re-fires old Notification Center items,
+        // so two real payments of the same amount (e.g. 0.01 twice) must NOT be merged
+        // unless it is an exact network double-fire within 3 seconds.
+        const maxSameWin = isSyncMerge ? WINDOW_SYNC_EXACT_MS : WINDOW_SAME_SRC_RETRY_MS;
+        if (isExact && dt <= maxSameWin && dt < bestDt) {
           best = tx; bestDt = dt;
         }
         continue;
       }
 
+      // Different source apps:
+      // 1) wallet <-> bank (e.g. Alipay/WeChat + CMB/ABC/CCB) -> merge!
+      // 2) bank <-> bank ONLY if same bank or generic SMS/UnionPay (never merge CMB with ABC/CCB!)
       const txHasWallet = channels.includes('wallet');
       const txHasBank = channels.includes('bank');
-      const allowCross =
-        (inc.channel === 'bank' && (txHasWallet || txHasBank)) ||
-        (inc.channel === 'wallet' && txHasBank && !txHasWallet);
+      let allowCross = false;
+      if (inc.channel === 'wallet' && txHasBank && !txHasWallet) {
+        allowCross = true;
+      } else if (inc.channel === 'bank') {
+        if (txHasWallet && !txHasBank) {
+          allowCross = true;
+        } else if (txHasBank) {
+          const banksConflict = Boolean(exBankId && incBankId && exBankId !== incBankId);
+          const exStamp = extractMinuteStamp(rawTexts.join('\n'));
+          const stampsConflict = Boolean(exStamp && incStamp && exStamp !== incStamp);
+          if (!banksConflict && !stampsConflict) allowCross = true;
+        }
+      }
       if (!allowCross) continue;
 
       const maxWin = (inc.hasThirdPartyHint || meta.hasThirdPartyHint) ? WINDOW_CROSS_HINT_MS : WINDOW_CROSS_MS;
@@ -391,6 +449,8 @@ function mergeDuplicateTx(existing, inc) {
       channels: (existing.account === '支付宝' || existing.account === '微信支付') ? ['wallet'] : ['bank'],
       pkgs: [],
       rawTexts: [],
+      bankId: '',
+      cardTail: '',
       confidence: (existing.categoryId === 'other_exp' || existing.categoryId === 'other_inc') ? 'low' : 'medium',
       hasThirdPartyHint: false
     };
@@ -399,6 +459,8 @@ function mergeDuplicateTx(existing, inc) {
   const prevHadWallet = meta.channels.includes('wallet');
   if (inc.srcKey && !meta.pkgs.includes(inc.srcKey)) meta.pkgs.push(inc.srcKey);
   if (inc.channel && !meta.channels.includes(inc.channel)) meta.channels.push(inc.channel);
+  if (inc.bankId && !meta.bankId) meta.bankId = inc.bankId;
+  if (inc.cardTail && !meta.cardTail) meta.cardTail = inc.cardTail;
   if (inc.rawShort && !meta.rawTexts.includes(inc.rawShort)) {
     meta.rawTexts.push(inc.rawShort);
     if (meta.rawTexts.length > 4) meta.rawTexts.shift();
@@ -438,7 +500,8 @@ function emptyDoc() {
     categories: [],
     customRules: [],
     transactions: [],
-    deletedIds: []
+    deletedIds: [],
+    recentLogs: []
   };
 }
 
@@ -493,11 +556,13 @@ function mergeSyncDocs(serverDoc, client) {
           categoryId: tx.categoryId,
           confidence: tx.autoMeta.confidence || 'low',
           channel: Array.isArray(tx.autoMeta.channels) && tx.autoMeta.channels.includes('wallet') ? 'wallet' : 'bank',
+          bankId: tx.autoMeta.bankId || '',
+          cardTail: tx.autoMeta.cardTail || '',
           srcKey: Array.isArray(tx.autoMeta.pkgs) && tx.autoMeta.pkgs[0] ? tx.autoMeta.pkgs[0] : 'client',
           hasThirdPartyHint: Boolean(tx.autoMeta.hasThirdPartyHint),
           rawShort: Array.isArray(tx.autoMeta.rawTexts) && tx.autoMeta.rawTexts[0] ? tx.autoMeta.rawTexts[0] : ''
         };
-        const dup = findDuplicateTx(Array.from(txMap.values()), inc);
+        const dup = findDuplicateTx(Array.from(txMap.values()), inc, { isSyncMerge: true });
         if (dup) {
           mergeDuplicateTx(dup, inc);
           continue;
@@ -518,7 +583,9 @@ function mergeSyncDocs(serverDoc, client) {
   const mergedTxs = Array.from(txMap.values()).sort((a, b) => {
     const dc = String(b.date || '').localeCompare(String(a.date || ''));
     if (dc !== 0) return dc;
-    return Number(b.createdAt || 0) - Number(a.createdAt || 0);
+    const tb = Number((b.autoMeta && b.autoMeta.ts) || b.createdAt || 0);
+    const ta = Number((a.autoMeta && a.autoMeta.ts) || a.createdAt || 0);
+    return (tb - ta) || String(b.id || '').localeCompare(String(a.id || ''));
   });
 
   let addedForClient = 0;
@@ -557,10 +624,17 @@ function mergeSyncDocs(serverDoc, client) {
     categories: Array.from(catMap.values()),
     customRules: Array.from(ruleMap.values()),
     transactions: mergedTxs,
-    deletedIds: Array.from(deletedSet).slice(-MAX_TOMBSTONES)
+    deletedIds: Array.from(deletedSet).slice(-MAX_TOMBSTONES),
+    recentLogs: Array.isArray(serverDoc.recentLogs) ? serverDoc.recentLogs.slice(0, 15) : []
   };
 
   return { merged, addedForClient, uploadedFromClient };
+}
+
+function appendIngestLog(doc, entry) {
+  if (!Array.isArray(doc.recentLogs)) doc.recentLogs = [];
+  doc.recentLogs.unshift(entry);
+  if (doc.recentLogs.length > 15) doc.recentLogs = doc.recentLogs.slice(0, 15);
 }
 
 /* ==================== WORKER HTTP ENTRYPOINT ==================== */
@@ -599,7 +673,7 @@ export default {
       return jsonRes({
         ok: true,
         service: '钱去哪了 · 喵记账 私有云端同步服务',
-        endpoints: ['/api/ping', '/api/ingest', '/api/sync']
+        endpoints: ['/api/ping', '/api/ingest', '/api/sync', '/api/debug']
       });
     }
 
@@ -639,6 +713,15 @@ export default {
       });
     }
 
+    if (path === '/api/debug') {
+      const doc = await loadDoc(env);
+      return jsonRes({
+        ok: true,
+        count: doc.transactions.length,
+        recentLogs: Array.isArray(doc.recentLogs) ? doc.recentLogs : []
+      });
+    }
+
     if (path === '/api/ingest' && (request.method === 'POST' || request.method === 'GET')) {
       const appName = String(bodyObj.app || bodyObj.source || url.searchParams.get('app') || '').trim();
       const title = String(bodyObj.title || url.searchParams.get('title') || '').trim();
@@ -646,10 +729,16 @@ export default {
       const bodyText = String(bodyObj.body || bodyObj.message || bodyObj.text || url.searchParams.get('text') || '').trim();
       const combined = [appName && title !== appName ? appName : '', title, subtitle, bodyText].filter(Boolean).join('\n');
       const ts = Number(bodyObj.timestamp) || Date.now();
+      const cnTime = (() => {
+        const d = new Date(ts + CN_OFFSET_MS);
+        return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())}`;
+      })();
 
       const doc = await loadDoc(env);
       const parsed = parseNotificationText(combined, appName || title, ts, doc.customRules);
       if (!parsed.ok) {
+        appendIngestLog(doc, { time: cnTime, app: appName, title, body: bodyText.slice(0, 80), action: 'ignored', reason: parsed.reason });
+        await saveDoc(env, doc);
         return jsonRes({ ok: true, action: 'ignored', reason: parsed.reason, summary: parsed.message });
       }
 
@@ -662,14 +751,17 @@ export default {
         categoryId: parsed.categoryId,
         confidence: parsed.confidence,
         channel: parsed.channel,
+        bankId: parsed.bankId,
+        cardTail: parsed.cardTail,
         srcKey: appName || title || parsed.channel,
         hasThirdPartyHint: parsed.hasThirdPartyHint,
         rawShort: parsed.rawShort
       };
 
-      const dup = findDuplicateTx(doc.transactions, inc);
+      const dup = findDuplicateTx(doc.transactions, inc, { isSyncMerge: false });
       if (dup) {
         const upgraded = mergeDuplicateTx(dup, inc);
+        appendIngestLog(doc, { time: cnTime, app: appName, amount: inc.amount, action: 'merged', upgraded, txId: dup.id, note: dup.note });
         await saveDoc(env, doc);
         return jsonRes({
           ok: true,
@@ -696,11 +788,14 @@ export default {
           channels: [parsed.channel],
           pkgs: [inc.srcKey],
           rawTexts: [parsed.rawShort],
+          bankId: parsed.bankId,
+          cardTail: parsed.cardTail,
           confidence: parsed.confidence,
           hasThirdPartyHint: parsed.hasThirdPartyHint
         }
       };
       doc.transactions.unshift(tx);
+      appendIngestLog(doc, { time: cnTime, app: appName, amount: tx.amount, type: tx.type, action: 'added', txId: tx.id, note: tx.note });
       await saveDoc(env, doc);
 
       const sign = tx.type === 'income' ? '+' : '-';
@@ -732,6 +827,6 @@ export default {
       });
     }
 
-    return jsonRes({ ok: false, error: '未找到接口路径，可用路径：/api/ping、/api/ingest、/api/sync' }, 404);
+    return jsonRes({ ok: false, error: '未找到接口路径，可用路径：/api/ping、/api/ingest、/api/sync、/api/debug' }, 404);
   }
 };
