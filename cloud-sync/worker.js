@@ -5,12 +5,15 @@
  * 所需配置（Cloudflare Worker 设置中仅需配 2 项）：
  *   1. KV 命名空间绑定：变量名填 LEDGER_KV
  *   2. 环境变量/密钥：变量名填 SYNC_TOKEN，值填你自定义的私密口令（例如 miao2026888）
+ *   3. （可选 · 多人独立分账本）：再添加 SYNC_TOKEN_2（可配到 SYNC_TOKEN_5），
+ *      不同口令自动读写各自完全独立的账本，共用同一个 Worker 与域名、互不串账！
  *
  * 开放接口：
  *   GET  /              -> 服务状态页（不泄露任何账单数据）
  *   GET  /api/ping      -> 验证口令与 KV 绑定（需携带 X-Sync-Token 或 ?token=...）
  *   POST /api/ingest    -> 接收 iOS 27「通知」自动化 / 短信 / Apple Pay 自动记账推送
  *   POST /api/sync      -> iPhone PWA 与安卓 App 双向无冲突账单同步
+ *   GET  /api/debug     -> 查看当前账本最近 15 条推送解析日志
  */
 
 const KV_KEY = 'ledger:main';
@@ -73,6 +76,31 @@ function extractToken(request, url, bodyObj) {
   if (q) return q.trim();
   if (bodyObj && typeof bodyObj.token === 'string') return bodyObj.token.trim();
   return '';
+}
+
+function resolveLedgerAuth(env, token) {
+  const slots = [];
+  if (env.SYNC_TOKEN) slots.push({ token: String(env.SYNC_TOKEN).trim(), book: 'main', kvKey: KV_KEY });
+  for (let i = 2; i <= 5; i++) {
+    const val = env[`SYNC_TOKEN_${i}`];
+    if (val && String(val).trim()) {
+      slots.push({ token: String(val).trim(), book: `user${i}`, kvKey: `ledger:user${i}` });
+    }
+  }
+  if (env.SYNC_TOKENS) {
+    for (const part of String(env.SYNC_TOKENS).split(',')) {
+      const idx = part.indexOf(':');
+      if (idx <= 0) continue;
+      const tk = part.slice(0, idx).trim();
+      const bk = part.slice(idx + 1).trim().replace(/[^a-zA-Z0-9_-]/g, '');
+      if (tk && bk) slots.push({ token: tk, book: bk, kvKey: `ledger:${bk}` });
+    }
+  }
+  if (!slots.length) return { configured: false, matched: null };
+  for (const s of slots) {
+    if (safeEqual(token, s.token)) return { configured: true, matched: s };
+  }
+  return { configured: true, matched: null };
 }
 
 function genTxId() {
@@ -216,10 +244,10 @@ const BANK_ID_PATTERNS = [
   [/招商银行|招行|cmb\.pb|95555/i, 'cmb'],
   [/中国农业银行|农业银行|农行|掌上银行|android\.bankabc|95599/i, 'abc'],
   [/中国建设银行|建设银行|建行|龙卡|chinamworld\.main|95533/i, 'ccb'],
-  [/中国工商银行|工商银行|工行|icbc|95588/i, 'icbc'],
+  [/中国工商银行|工商银行|工行|工银|融e联|icbc|95588/i, 'icbc'],
   [/中国银行|中行|chinamworld\.bocmbci|95566/i, 'boc'],
   [/交通银行|交行|bankcomm|95559/i, 'comm'],
-  [/邮储银行|邮政储蓄|psbc|95580/i, 'psbc'],
+  [/中国邮政储蓄银行|邮政储蓄银行|中国邮政银行|邮储银行|邮政储蓄|邮储|psbc|95580/i, 'psbc'],
   [/平安银行|pingan|95511/i, 'pingan'],
   [/浦发银行|spdb|95528/i, 'spdb'],
   [/中信银行|citic|95558/i, 'citic'],
@@ -564,8 +592,8 @@ function emptyDoc() {
   };
 }
 
-async function loadDoc(env) {
-  const raw = await env.LEDGER_KV.get(KV_KEY);
+async function loadDoc(env, kvKey = KV_KEY) {
+  const raw = await env.LEDGER_KV.get(kvKey);
   if (!raw) return emptyDoc();
   try {
     const parsed = JSON.parse(raw);
@@ -575,12 +603,12 @@ async function loadDoc(env) {
   }
 }
 
-async function saveDoc(env, doc) {
+async function saveDoc(env, doc, kvKey = KV_KEY) {
   doc.updatedAt = Date.now();
   if (Array.isArray(doc.deletedIds) && doc.deletedIds.length > MAX_TOMBSTONES) {
     doc.deletedIds = doc.deletedIds.slice(-MAX_TOMBSTONES);
   }
-  await env.LEDGER_KV.put(KV_KEY, JSON.stringify(doc));
+  await env.LEDGER_KV.put(kvKey, JSON.stringify(doc));
 }
 
 function mergeSyncDocs(serverDoc, client) {
@@ -736,13 +764,6 @@ export default {
       });
     }
 
-    if (!env.SYNC_TOKEN) {
-      return jsonRes({
-        ok: false,
-        error: '服务端未配置 SYNC_TOKEN：请在 Cloudflare Worker 设置 → 变量和机密 中添加 SYNC_TOKEN'
-      }, 500);
-    }
-
     if (!env.LEDGER_KV) {
       return jsonRes({
         ok: false,
@@ -757,14 +778,23 @@ export default {
     }
 
     const token = extractToken(request, url, bodyObj);
-    if (!safeEqual(token, env.SYNC_TOKEN)) {
-      return jsonRes({ ok: false, error: '口令校验失败，请检查 SYNC_TOKEN 是否填写一致' }, 401);
+    const authRes = resolveLedgerAuth(env, token);
+    if (!authRes.configured) {
+      return jsonRes({
+        ok: false,
+        error: '服务端未配置 SYNC_TOKEN：请在 Cloudflare Worker 设置 → 变量和机密 中添加 SYNC_TOKEN'
+      }, 500);
     }
+    if (!authRes.matched) {
+      return jsonRes({ ok: false, error: '口令校验失败，请检查口令是否与 Cloudflare 配置一致' }, 401);
+    }
+    const { kvKey, book } = authRes.matched;
 
     if (path === '/api/ping') {
-      const doc = await loadDoc(env);
+      const doc = await loadDoc(env, kvKey);
       return jsonRes({
         ok: true,
+        book,
         message: '连接成功，KV 存储读写正常',
         count: doc.transactions.length,
         updatedAt: doc.updatedAt,
@@ -773,7 +803,7 @@ export default {
     }
 
     if (path === '/api/debug') {
-      const doc = await loadDoc(env);
+      const doc = await loadDoc(env, kvKey);
       const latestAutoRaw = (Array.isArray(doc.transactions) ? doc.transactions : [])
         .filter(t => t && t.autoMeta && Array.isArray(t.autoMeta.rawTexts) && t.autoMeta.rawTexts.length)
         .slice(0, 5)
@@ -787,6 +817,7 @@ export default {
         }));
       return jsonRes({
         ok: true,
+        book,
         count: doc.transactions.length,
         latestAutoRaw,
         recentLogs: Array.isArray(doc.recentLogs) ? doc.recentLogs : []
@@ -805,12 +836,12 @@ export default {
         return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())}`;
       })();
 
-      const doc = await loadDoc(env);
+      const doc = await loadDoc(env, kvKey);
       const parsed = parseNotificationText(combined, appName || title, ts, doc.customRules);
       if (!parsed.ok) {
         appendIngestLog(doc, { time: cnTime, app: appName, title, body: bodyText.slice(0, 100), action: 'ignored', reason: parsed.reason });
-        await saveDoc(env, doc);
-        return jsonRes({ ok: true, action: 'ignored', reason: parsed.reason, summary: parsed.message });
+        await saveDoc(env, doc, kvKey);
+        return jsonRes({ ok: true, book, action: 'ignored', reason: parsed.reason, summary: parsed.message });
       }
 
       const inc = {
@@ -833,9 +864,10 @@ export default {
       if (dup) {
         const upgraded = mergeDuplicateTx(dup, inc);
         appendIngestLog(doc, { time: cnTime, app: appName, title, body: bodyText.slice(0, 100), amount: inc.amount, action: 'merged', upgraded, txId: dup.id, note: dup.note });
-        await saveDoc(env, doc);
+        await saveDoc(env, doc, kvKey);
         return jsonRes({
           ok: true,
+          book,
           action: 'merged',
           upgraded,
           summary: `已自动合并同订单通知：${dup.type === 'income' ? '+' : '-'}¥${Number(dup.amount).toFixed(2)} · ${dup.account}（${dup.note}）`,
@@ -867,11 +899,12 @@ export default {
       };
       doc.transactions.unshift(tx);
       appendIngestLog(doc, { time: cnTime, app: appName, title, body: bodyText.slice(0, 100), amount: tx.amount, type: tx.type, action: 'added', txId: tx.id, note: tx.note });
-      await saveDoc(env, doc);
+      await saveDoc(env, doc, kvKey);
 
       const sign = tx.type === 'income' ? '+' : '-';
       return jsonRes({
         ok: true,
+        book,
         action: 'added',
         summary: `已自动记账：${sign}¥${tx.amount.toFixed(2)} · ${tx.account}（${tx.note}）`,
         transaction: tx
@@ -879,11 +912,12 @@ export default {
     }
 
     if (path === '/api/sync' && request.method === 'POST') {
-      const serverDoc = await loadDoc(env);
+      const serverDoc = await loadDoc(env, kvKey);
       const { merged, addedForClient, uploadedFromClient } = mergeSyncDocs(serverDoc, bodyObj);
-      await saveDoc(env, merged);
+      await saveDoc(env, merged, kvKey);
       return jsonRes({
         ok: true,
+        book,
         addedForClient,
         uploadedFromClient,
         updatedAt: merged.updatedAt,
