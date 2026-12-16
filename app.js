@@ -118,14 +118,36 @@ const BillImporter = (() => {
     return rows;
   }
 
-  function parseDateVal(raw) {
-    const s = String(raw || '').trim(), m = s.match(/(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
-    if (m) return `${m[1]}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}`;
+  function parseDateTimeVal(raw) {
+    const s = String(raw || '').trim();
+    const mDT = s.match(/(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})[日号]?(?:[\sT]+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/);
+    if (mDT) {
+      const y = Number(mDT[1]), mo = Number(mDT[2]), d = Number(mDT[3]);
+      const date = `${mDT[1]}-${String(mo).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+      if (mDT[4] !== undefined && mDT[5] !== undefined) {
+        const hh = Number(mDT[4]), mm = Number(mDT[5]), ss = Number(mDT[6] || 0);
+        const ts = new Date(y, mo - 1, d, hh, mm, ss).getTime();
+        return { date, ts: Number.isFinite(ts) ? ts : null, timeStr: `${String(hh).padStart(2,'0')}:${String(mm).padStart(2,'0')}` };
+      }
+      return { date, ts: null, timeStr: '' };
+    }
     if (/^\d{5}(\.\d+)?$/.test(s)) {
       const ser = parseFloat(s);
-      if (ser > 30000 && ser < 70000) { const d = new Date(Math.round((ser - 25569) * 86400 * 1000)); return `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,'0')}-${String(d.getUTCDate()).padStart(2,'0')}`; }
+      if (ser > 30000 && ser < 70000) {
+        const ms = Math.round((ser - 25569) * 86400 * 1000);
+        const u = new Date(ms);
+        const y = u.getUTCFullYear(), mo = u.getUTCMonth() + 1, d = u.getUTCDate();
+        const date = `${y}-${String(mo).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+        const hasTime = s.includes('.') && (ser - Math.floor(ser)) > 0.0001;
+        if (hasTime) {
+          const hh = u.getUTCHours(), mm = u.getUTCMinutes(), ss = u.getUTCSeconds();
+          const ts = new Date(y, mo - 1, d, hh, mm, ss).getTime();
+          return { date, ts: Number.isFinite(ts) ? ts : null, timeStr: `${String(hh).padStart(2,'0')}:${String(mm).padStart(2,'0')}` };
+        }
+        return { date, ts: null, timeStr: '' };
+      }
     }
-    return null;
+    return { date: null, ts: null, timeStr: '' };
   }
   const cleanText = s => { const t = String(s || '').replace(/^\t+/, '').trim(); return (!t || t === '/' || t === '-') ? '' : t; };
   function normalizeAcc(raw, platform) {
@@ -161,6 +183,27 @@ const BillImporter = (() => {
 
   const makeFp = tx => `${tx.date}|${tx.type}|${Number(tx.amount).toFixed(2)}|${(tx.note || '').trim().toLowerCase()}`;
 
+  function extractExistingTs(tx) {
+    if (!tx) return 0;
+    const direct = Number((tx.autoMeta && tx.autoMeta.ts) || tx.createdAt || 0);
+    if (Number.isFinite(direct) && direct > 1e12) return direct;
+    const id = String(tx.id || '');
+    const mSep = id.match(/^tx_([a-z0-9]{8,9})_/i);
+    if (mSep) { const v = parseInt(mSep[1], 36); if (Number.isFinite(v) && v > 1e12 && v < 4e12) return v; }
+    const mCloud = id.match(/^tx_(?:c_)?([a-z0-9]{8})/i);
+    if (mCloud) { const v = parseInt(mCloud[1], 36); if (Number.isFinite(v) && v > 1e12 && v < 4e12) return v; }
+    return 0;
+  }
+
+  function isGenericNoteForImport(note) {
+    const s = String(note || '').replace(/^[\s♥♡❤✓✔•·\-]+/, '').trim();
+    if (!s || s.length < 2) return true;
+    if (/^(?:自动记账|支付成功|付款成功|消费|支出|扣款|快捷支付|网上支付|网联消费|银行卡消费|支付宝快捷支付|微信快捷支付|支付宝支出|支付宝转账|支付宝收款|支付宝入账|支付宝红包|微信支出|微信转账|微信收款|微信入账|微信红包|微信支付|支付宝)/.test(s)) return true;
+    if (/(?:招行|农行|建行|工行|中行|交行|邮储|平安|浦发|中信|光大|兴业|民生|广发|银行卡)\d{0,4}\s*·\s*(?:消费|网联消费|快捷支付|网上支付|信用卡消费|银行卡消费|收款|收入|转账存入|微信入账|支付宝入账|退款入账)/.test(s)) return true;
+    if (/您?(?:账户|尾号)\s*\d{2,6}/.test(s)) return true;
+    return false;
+  }
+
   function parseRows(rows, opts = {}) {
     if (!rows || rows.length < 2) return { error: '文件内容为空，请确认上传微信/支付宝原始账单文件' };
     const top = rows.slice(0, 28).map(r => r.join(' ')).join('\n');
@@ -189,9 +232,10 @@ const BillImporter = (() => {
     const noteCol = findCol(/^(备注|note|memo)$/i, /备注/i);
     if (amtCol === -1) return { error: '未在表头找到「金额」列' };
 
+    const existingList = (opts.existingTransactions || []).filter(t => t && !t.demo);
     const existIds = new Set(), existFps = new Set();
-    (opts.existingTransactions || []).forEach(t => { if (t.externalId) existIds.add(String(t.externalId).trim()); existFps.add(makeFp(t)); });
-    const items = [], skipped = { neutral: [], status: [], duplicate: [] }, seen = new Set();
+    existingList.forEach(t => { if (t.externalId) existIds.add(String(t.externalId).trim()); existFps.add(makeFp(t)); });
+    const rawItems = [], skipped = { neutral: [], status: [], duplicate: [] }, seen = new Set();
 
     for (let i = hIdx + 1; i < rows.length; i++) {
       const r = rows[i]; if (!r || !r.length) continue;
@@ -199,7 +243,8 @@ const BillImporter = (() => {
       const rawAmt = parseFloat(String(r[amtCol] || '').replace(/[¥￥$€£,\s]/g, ''));
       if (!rawAmt || isNaN(rawAmt)) continue;
       const amount = Math.round(Math.abs(rawAmt) * 100) / 100;
-      const date = dateCol !== -1 ? parseDateVal(r[dateCol]) : null;
+      const dtInfo = dateCol !== -1 ? parseDateTimeVal(r[dateCol]) : { date: null, ts: null, timeStr: '' };
+      const date = dtInfo.date;
       if (!date) continue;
 
       const rawDir = typeCol !== -1 ? String(r[typeCol] || '').trim() : '';
@@ -238,12 +283,88 @@ const BillImporter = (() => {
       if (extId) seen.add(extId);
 
       const cls = classify({ type, merchant: merch, item, txType, alipayCategory: aliCat, rawCategory: genCat, note, categories: opts.categories, customRules: opts.customRules });
-      items.push({
+      rawItems.push({
         tempId: `imp_${i}_${Math.random().toString(36).slice(2,6)}`,
-        selected: true, date, type, categoryId: cls.categoryId, matchedBy: cls.matchedBy, confidence: cls.confidence,
+        selected: true, date, ts: dtInfo.ts, timeStr: dtInfo.timeStr, type, categoryId: cls.categoryId, matchedBy: cls.matchedBy, confidence: cls.confidence,
         amount, account, note: note || merch || txType || '账单记录', merchant: merch || item || '', externalId: extId || undefined
       });
     }
+
+    // Global 1-to-1 closest-timestamp matching against existing non-externalId (auto-recorded / manual) transactions
+    // so importing WeChat/Alipay bills upgrades generic auto-recorded notes in-place instead of creating duplicates!
+    const eligibleExisting = existingList
+      .filter(tx => !tx.externalId)
+      .map(tx => ({
+        tx,
+        ts: extractExistingTs(tx),
+        isGeneric: isGenericNoteForImport(tx.note),
+        isAuto: Boolean(tx.autoMeta)
+      }));
+
+    const TIER1_MS = 10 * 60 * 1000; // ±10 min exact timestamp match
+    const TIER2_MS = 60 * 60 * 1000; // ±60 min delayed bank-push match for generic auto-recorded bills
+    const pairs = [];
+
+    for (let idx = 0; idx < rawItems.length; idx++) {
+      const it = rawItems[idx];
+      for (let j = 0; j < eligibleExisting.length; j++) {
+        const ex = eligibleExisting[j];
+        if (ex.tx.type !== it.type) continue;
+        if (Math.abs(Number(ex.tx.amount) - it.amount) >= 0.005) continue;
+
+        const hasBothTs = Boolean(it.ts && ex.ts);
+        const dt = hasBothTs ? Math.abs(it.ts - ex.ts) : Infinity;
+
+        if (hasBothTs && dt <= TIER1_MS) {
+          // Tier 1: exact time window (prefer generic/auto entries slightly when dt ties)
+          pairs.push({ idx, j, tier: ex.isGeneric || ex.isAuto ? 1 : 2, dt });
+        } else if (ex.tx.date === it.date && (ex.isAuto || ex.isGeneric)) {
+          if (hasBothTs) {
+            if (dt <= TIER2_MS) pairs.push({ idx, j, tier: 3, dt });
+          } else {
+            // Date-only CSV or legacy tx without timestamp: allow same-day match for generic auto-recorded bill
+            pairs.push({ idx, j, tier: 4, dt: TIER2_MS + 1 });
+          }
+        }
+      }
+    }
+
+    pairs.sort((a, b) => (a.tier - b.tier) || (a.dt - b.dt) || (a.idx - b.idx));
+    const claimedItems = new Set();
+    const claimedExisting = new Set();
+    const dropItemIdxs = new Set();
+
+    for (const p of pairs) {
+      if (claimedItems.has(p.idx) || claimedExisting.has(p.j)) continue;
+      claimedItems.add(p.idx);
+      claimedExisting.add(p.j);
+
+      const it = rawItems[p.idx];
+      const ex = eligibleExisting[p.j];
+
+      if (ex.isGeneric && !isGenericNoteForImport(it.note)) {
+        // Auto-recorded generic bill -> upgrade in-place with official merchant/recipient name & smarter category!
+        it.mergeTargetId = ex.tx.id;
+        it.mergeFromNote = ex.tx.note || '自动记账';
+        const exIsOther = ex.tx.categoryId === 'other_exp' || ex.tx.categoryId === 'other_inc';
+        const itIsOther = it.categoryId === 'other_exp' || it.categoryId === 'other_inc';
+        if (!exIsOther && itIsOther) {
+          it.categoryId = ex.tx.categoryId;
+          it.confidence = 'high';
+        }
+        it.matchedBy = `合并补全（原：${it.mergeFromNote.slice(0, 14)}）`;
+      } else {
+        // Existing bill already has a specific custom/merchant note -> skip as duplicate to never clobber user edits!
+        dropItemIdxs.add(p.idx);
+        skipped.duplicate.push({
+          date: it.date,
+          amount: it.amount,
+          note: `${it.note}（已存在：${String(ex.tx.note || '').slice(0, 14)}）`
+        });
+      }
+    }
+
+    const items = rawItems.filter((_, idx) => !dropItemIdxs.has(idx));
     return { platform, platformLabel, items, skipped, encoding: opts.encoding || 'UTF-8' };
   }
 
@@ -253,7 +374,7 @@ const BillImporter = (() => {
     const { text, encoding } = decodeBuffer(buf);
     return parseRows(parseCsvText(text), { ...opts, encoding });
   }
-  return { parseFile, classify };
+  return { parseFile, parseRows, classify };
 })();
 
 /* ==================== SMART CLIPBOARD / OCR / NATURAL TEXT PARSER ==================== */
@@ -1702,11 +1823,14 @@ const AutoNotifDedup = (() => {
     document.getElementById('preview-encoding-badge').textContent = p.encoding;
     document.getElementById('preview-filename').textContent = `文件：${p.filename}`;
 
-    const sel = p.items.filter(x=>x.selected), skipCnt = p.skipped.neutral.length + p.skipped.status.length + p.skipped.duplicate.length;
+    const sel = p.items.filter(x=>x.selected);
+    const selNew = sel.filter(x=>!x.mergeTargetId);
+    const selMerge = sel.filter(x=>x.mergeTargetId);
+    const skipCnt = p.skipped.neutral.length + p.skipped.status.length + p.skipped.duplicate.length;
     document.getElementById('preview-stats').innerHTML = `
-      <div class="p-3 rounded-2xl surface-subtle"><div class="text-xs text-[var(--muted-foreground)]">待导入</div><div class="text-base font-bold mt-0.5">${sel.length} / ${p.items.length} 笔</div></div>
-      <div class="p-3 rounded-2xl surface-subtle"><div class="text-xs text-[var(--muted-foreground)]">预计支出</div><div class="text-base font-bold mt-0.5">${fmtMoney(sumType(sel,'expense'))}</div></div>
-      <div class="p-3 rounded-2xl surface-subtle"><div class="text-xs text-[var(--muted-foreground)]">预计收入</div><div class="text-base font-bold mt-0.5" style="color:var(--cat-success);">${fmtMoney(sumType(sel,'income'))}</div></div>
+      <div class="p-3 rounded-2xl surface-subtle"><div class="text-xs text-[var(--muted-foreground)]">${selMerge.length?'新增 / 补全':'待导入'}</div><div class="text-base font-bold mt-0.5">${selMerge.length?`${selNew.length} 新增 · ${selMerge.length} 补全`:`${sel.length} / ${p.items.length} 笔`}</div></div>
+      <div class="p-3 rounded-2xl surface-subtle"><div class="text-xs text-[var(--muted-foreground)]">${selMerge.length?'新增支出':'预计支出'}</div><div class="text-base font-bold mt-0.5">${fmtMoney(sumType(selNew,'expense'))}</div></div>
+      <div class="p-3 rounded-2xl surface-subtle"><div class="text-xs text-[var(--muted-foreground)]">${selMerge.length?'新增收入':'预计收入'}</div><div class="text-base font-bold mt-0.5" style="color:var(--cat-success);">${fmtMoney(sumType(selNew,'income'))}</div></div>
       <div class="p-3 rounded-2xl surface-subtle"><div class="text-xs text-[var(--muted-foreground)]">过滤 / 去重</div><div class="text-base font-bold mt-0.5 text-[var(--muted-foreground)]">${skipCnt} 笔</div></div>`;
 
     const sBox = document.getElementById('preview-skipped-box');
@@ -1735,12 +1859,15 @@ const AutoNotifDedup = (() => {
     else {
       rEl.innerHTML = vis.map(it => {
         const opts = state.categories.filter(c=>c.type===it.type).map(c=>`<option value="${esc(c.id)}" ${c.id===it.categoryId?'selected':''}>${esc(c.name)}</option>`).join('');
-        return `<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-2xl border ${!it.selected?'opacity-50':''}" style="background:var(--cat-subtle); border-color:${it.confidence==='low'?'var(--cat-c3)':'var(--cat-border)'};">
+        const mergeBadge = it.mergeTargetId ? `<span class="text-xs px-2 py-0.5 rounded-full success-soft font-semibold shrink-0">合并补全</span>` : '';
+        const borderCol = it.mergeTargetId ? 'var(--cat-primary)' : (it.confidence==='low' ? 'var(--cat-c3)' : 'var(--cat-border)');
+        const subTime = it.timeStr ? ` ${esc(it.timeStr)}` : '';
+        return `<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-2xl border ${!it.selected?'opacity-50':''}" style="background:var(--cat-subtle); border-color:${borderCol};">
           <div class="flex items-start gap-2.5 min-w-0 flex-1">
             <input type="checkbox" data-tid="${esc(it.tempId)}" class="imp-chk mt-1" ${it.selected?'checked':''}/>
             <div class="min-w-0 flex-1">
-              <div class="text-xs sm:text-sm font-semibold truncate">${esc(it.note)}</div>
-              <div class="text-xs text-[var(--muted-foreground)] tabular-nums">${esc(it.date)} · ${esc(it.account)} · <span style="color:${it.confidence==='low'?'var(--cat-warning)':'var(--muted-foreground)'};">${esc(it.matchedBy)}</span></div>
+              <div class="flex items-center gap-1.5 min-w-0"><span class="text-xs sm:text-sm font-semibold truncate">${esc(it.note)}</span>${mergeBadge}</div>
+              <div class="text-xs text-[var(--muted-foreground)] tabular-nums">${esc(it.date)}${subTime} · ${esc(it.account)} · <span style="color:${it.mergeTargetId?'var(--cat-primary)':(it.confidence==='low'?'var(--cat-warning)':'var(--muted-foreground)')};">${esc(it.matchedBy)}</span></div>
             </div>
           </div>
           <div class="flex items-center justify-between sm:justify-end gap-2.5 shrink-0">
@@ -1750,11 +1877,16 @@ const AutoNotifDedup = (() => {
         </div>`;
       }).join('');
       rEl.querySelectorAll('.imp-chk').forEach(c=>c.onchange=()=>{ const t=p.items.find(x=>x.tempId===c.dataset.tid); if(t){t.selected=c.checked; renderImportHub();} });
-      rEl.querySelectorAll('.imp-sel').forEach(s=>s.onchange=()=>{ const t=p.items.find(x=>x.tempId===s.dataset.tid); if(t){t.categoryId=s.value; t.userAdjusted=true; t.confidence='high'; t.matchedBy='已手动调整'; renderImportHub();} });
+      rEl.querySelectorAll('.imp-sel').forEach(s=>s.onchange=()=>{ const t=p.items.find(x=>x.tempId===s.dataset.tid); if(t){t.categoryId=s.value; t.userAdjusted=true; t.confidence='high'; t.matchedBy=t.mergeTargetId?`合并补全（原：${String(t.mergeFromNote||'').slice(0,12)}）· 已调分类`:'已手动调整'; renderImportHub();} });
     }
-    document.getElementById('preview-commit-summary').textContent = `已勾选 ${sel.length} 笔账单准备导入`;
+    const summaryText = selMerge.length
+      ? `将新增 ${selNew.length} 笔，并原地补全 ${selMerge.length} 笔自动记账（绝不重复）`
+      : `已勾选 ${sel.length} 笔账单准备导入`;
+    document.getElementById('preview-commit-summary').textContent = summaryText;
     const btn = document.getElementById('btn-confirm-import');
-    btn.textContent = `确认导入 ${sel.length} 笔账单`;
+    btn.textContent = selMerge.length
+      ? (selNew.length ? `确认导入（新增 ${selNew.length} + 补全 ${selMerge.length}）` : `确认补全 ${selMerge.length} 笔商户名`)
+      : `确认导入 ${sel.length} 笔账单`;
     btn.disabled = sel.length === 0;
   }
 
@@ -1765,7 +1897,11 @@ const AutoNotifDedup = (() => {
       ui.importPreview = { filename:file.name, ...res };
       ui.importFilter = 'all';
       renderImportHub();
-      toast(`已解析「${res.platformLabel}」：识别到 ${res.items.length} 笔账单`);
+      const mergeCnt = res.items.filter(x=>x.mergeTargetId).length;
+      const newCnt = res.items.length - mergeCnt;
+      toast(mergeCnt
+        ? `已解析「${res.platformLabel}」：新增 ${newCnt} 笔，自动匹配补全 ${mergeCnt} 笔（不重复）`
+        : `已解析「${res.platformLabel}」：识别到 ${res.items.length} 笔账单`);
     } catch (e) { toast(e?.message || '文件解析失败'); }
   }
 
@@ -1773,12 +1909,27 @@ const AutoNotifDedup = (() => {
     const p = ui.importPreview; if (!p) return;
     const chosen = p.items.filter(x=>x.selected); if (!chosen.length) return;
     const learn = document.getElementById('chk-learn-rules').checked;
-    let learned = 0, latest = '';
+    let learned = 0, addedCount = 0, mergedCount = 0, latest = '';
     if (state.isDemo) { state.transactions = state.transactions.filter(t=>!t.demo); state.isDemo = false; }
     const importNow = Date.now();
     chosen.forEach(it => {
       if (it.date > latest) latest = it.date;
-      state.transactions.push({ id:genId(), date:it.date, type:it.type, categoryId:it.categoryId, amount:it.amount, account:it.account, note:it.note, externalId:it.externalId, createdAt:importNow, updatedAt:importNow });
+      if (it.mergeTargetId) {
+        const ex = state.transactions.find(t => t.id === it.mergeTargetId);
+        if (ex) {
+          ex.note = it.note;
+          ex.categoryId = it.categoryId;
+          if (it.externalId) ex.externalId = it.externalId;
+          ex.updatedAt = importNow;
+          mergedCount++;
+        } else {
+          state.transactions.push({ id:genId(), date:it.date, type:it.type, categoryId:it.categoryId, amount:it.amount, account:it.account, note:it.note, externalId:it.externalId, createdAt:it.ts||importNow, updatedAt:importNow });
+          addedCount++;
+        }
+      } else {
+        state.transactions.push({ id:genId(), date:it.date, type:it.type, categoryId:it.categoryId, amount:it.amount, account:it.account, note:it.note, externalId:it.externalId, createdAt:it.ts||importNow, updatedAt:importNow });
+        addedCount++;
+      }
       if (learn && it.userAdjusted && it.merchant && it.merchant.length >= 2) {
         const kw = it.merchant.slice(0, 18), ex = state.customRules.find(r=>r.keyword.toLowerCase()===kw.toLowerCase()&&r.type===it.type);
         if (ex) ex.categoryId = it.categoryId; else { state.customRules.unshift({ keyword:kw, categoryId:it.categoryId, type:it.type }); learned++; }
@@ -1787,7 +1938,10 @@ const AutoNotifDedup = (() => {
     if (latest) { const d = parseDate(latest); ui.year = d.getFullYear(); ui.month = d.getMonth(); }
     ui.importPreview = null; ui.activeTab = 'overview';
     saveState(); renderAll(); scheduleCloudSync();
-    toast(`成功导入 ${chosen.length} 笔账单${learned?`，并记住 ${learned} 条分类规则`:''}`);
+    const parts = [];
+    if (addedCount) parts.push(`新增 ${addedCount} 笔`);
+    if (mergedCount) parts.push(`补全 ${mergedCount} 笔自动记账`);
+    toast(`导入完成：${parts.join('，')}${learned?`，并记住 ${learned} 条分类规则`:''} 喵～`);
   }
 
   function renderBudget() {

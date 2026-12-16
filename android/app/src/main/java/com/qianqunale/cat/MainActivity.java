@@ -53,7 +53,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 public class MainActivity extends Activity {
-    private static final String APP_VERSION = "1.0.5";
+    private static final String APP_VERSION = "1.0.6";
     private static final String LOCAL_INDEX_URL = "file:///android_asset/www/index.html";
     private static final int REQ_FILE_CHOOSER = 1001;
 

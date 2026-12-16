@@ -1,4 +1,4 @@
-const CACHE_NAME = 'qianqunale-cat-pwa-v7';
+const CACHE_NAME = 'qianqunale-cat-pwa-v8';
 
 const CORE_ASSETS = [
   './',
