@@ -70,7 +70,7 @@ public class PayNotificationService extends NotificationListenerService {
     private static final Pattern WECHAT_PAY_RE = Pattern.compile("(微信支付|微信收款|服务通知|支付成功|付款成功|已支付|收款到账|已存入零钱|扣费成功|向.+付款|转账收款)");
     private static final Pattern ALIPAY_PAY_RE = Pattern.compile("(支付成功|付款成功|成功付款|你已付款|已支付|向.+付款|付款[¥￥]?\\d|收款|消费|支出|扣款|花呗|余额宝|到账|动账提醒|交易提醒)");
     private static final Pattern BANK_PAY_RE = Pattern.compile("(消费|支出|支取|扣款|扣费|快捷支付|网上支付|入账|收入|到账|转出|转入|工资|尾号\\d{4})");
-    private static final Pattern PROMO_NOISE_RE = Pattern.compile("(最高领|免费领|红包待使用|点击领取|抽奖|理财推荐|额度提升|借款|贷款|广告|立即查看优惠|待领取|账单已出|还款提醒|最后还款日|账单金额|本月账单|待还金额|应还金额|信用卡账单)");
+    private static final Pattern PROMO_NOISE_RE = Pattern.compile("(验证码|动态密码|校验码|奖品|中奖|体验金|理财体验|理财产品|现金类理财|立减金|代金券|优惠券|满减券|消费券|免息券|加息券|抵扣券|话费券|刷卡金|返现券|卡券|红包雨|最高领|免费领|红包待使用|点击领取|立即领取|去领取|抽奖|理财推荐|七日年化|预期收益|可借额度|最高可借|授信额度|额度提升|借款|贷款|账单分期|最低还款|广告|立即查看优惠|待领取|账单已出|还款提醒|最后还款日|账单金额|本月账单|待还金额|应还金额|信用卡账单|积分即将过期|余额不足|支付失败|扣款失败|交易失败|转账失败|付款失败|权益已到账)");
 
     private final LinkedHashMap<String, Long> recentExactKeys = new LinkedHashMap<>();
 

@@ -109,7 +109,8 @@ function genTxId() {
 
 /* ==================== CHINESE BANK / WALLET NOTIFICATION PARSER ==================== */
 
-const NOISE_RE = /(?:验证码|动态密码|校验码|最高领|免费领|红包待使用|点击领取|抽奖|理财推荐|额度提升|借款|贷款|广告|立即查看优惠|待领取|账单已出|还款提醒|最后还款日|账单金额|本月账单|待还金额|应还金额|信用卡账单|积分即将过期)/;
+const NOISE_RE = /(?:验证码|动态密码|校验码|奖品|中奖|体验金|理财体验|理财产品|现金类理财|立减金|代金券|优惠券|满减券|消费券|免息券|加息券|抵扣券|话费券|刷卡金|返现券|卡券|红包雨|最高领|免费领|红包待使用|点击领取|立即领取|去领取|抽奖|理财推荐|七日年化|预期收益|可借额度|最高可借|授信额度|额度提升|借款|贷款|账单分期|最低还款|广告|立即查看优惠|待领取|账单已出|还款提醒|最后还款日|账单金额|本月账单|待还金额|应还金额|信用卡账单|积分即将过期|余额不足|支付失败|扣款失败|交易失败|转账失败|付款失败|权益已到账)/;
+const TX_ACTION_RE = /(?:支付|付款|消费|支出|支取|扣款|扣费|刷卡|转出|汇出|转账|收款(?!码|方|人(?!民币))|收入|入账|到账|存入|汇入|转入|退款|退回|工资|薪资|发薪|代发|报销|结息|分红|交易(?:提醒|成功|完成|金额)|动账(?:提醒|通知)|(?:金额|人民币|RMB|CNY|[¥￥])\s*[+-]\s*\d)/i;
 const AMOUNT_PRESENT_RE = /(?:[¥￥]\s*\d+(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:,\d{3})*(?:\.\d{1,2})?\s*元|人民币\s*[+-]?\s*\d+|金额\s*[:：]?\s*[+-]?\s*\d+)/;
 
 const EXPENSE_RULES = [
@@ -394,7 +395,8 @@ function extractNote(fullText, appName, type) {
 function parseNotificationText(rawText, appName, tsMs, customRules) {
   const normalized = normalizeText(rawText);
   if (!normalized) return { ok: false, reason: 'empty', message: '通知内容为空' };
-  if (NOISE_RE.test(normalized)) return { ok: false, reason: 'noise', message: '已忽略营销/验证码/月度账单通知' };
+  if (NOISE_RE.test(normalized)) return { ok: false, reason: 'noise', message: '已忽略营销/奖品/体验金/验证码/账单提醒通知' };
+  if (!TX_ACTION_RE.test(normalized)) return { ok: false, reason: 'not_tx', message: '非收支动账通知，已自动忽略' };
   if (!AMOUNT_PRESENT_RE.test(normalized)) return { ok: false, reason: 'no_amount', message: '通知中未包含有效交易金额' };
 
   const amtInfo = extractAmount(normalized);
