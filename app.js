@@ -684,7 +684,7 @@ const SmartTextParser = (() => {
     }
 
     // P3: Keyword-anchored amount (bank push/SMS & spoken Chinese; preserve explicit +/- sign!)
-    m = cleaned.match(/(?:消费|支出|支取|付款|实付款?|快捷支付|网上支付|条码支付|支付|扣款|扣费|转账|转出|汇出|收入|入账|到账|存入|收到|收款(?!方)|退款|退回|报销|花了|花|买单|共计|合计|金额|应付|总计)[^\d¥+\-\n]{0,12}(?:人民币|RMB|CNY|[¥$€£])?\s*([+-]?)\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)\s*元?/i);
+    m = cleaned.match(/(?:消费|支出|支取|付款|实付款?|快捷支付|网上支付|条码支付|支付|扣款|扣费|转账|转出|汇出|收入|入账|到账|存入|收到|收款(?!码|方|人(?!民币))|退款|退回|报销|花了|花|买单|共计|合计|金额|应付|总计)[^\d¥+\-\n]{0,12}(?:人民币|RMB|CNY|[¥$€£])?\s*([+-]?)\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)\s*元?/i);
     if (m) {
       const amt = toNum(m[2]);
       if (amt) return { amount: amt, sign: m[1] || '', rawToken: m[0] };
@@ -727,7 +727,7 @@ const SmartTextParser = (() => {
     if (sign === '+') return 'income';
     if (sign === '-') return 'expense';
     const hasExp = /(?:支付成功|付款成功|实付|快捷支付|网上支付|条码支付|扫码支付|网联消费|消费|支出|支取|扣款|扣费|买单|花了|花掉|转出|付款给)/.test(text);
-    const hasInc = /(?:已收钱|收款成功|收款(?!方)|收入|入账|到账|存入|收到|发薪|发工资|工资|薪资|报销|退款|退回|返现|收益|分红|理赔)/.test(text);
+    const hasInc = /(?:已收钱|收款成功|收款(?!码|方|人(?!民币))|收入|入账|到账|存入|收到|发薪|发工资|工资|薪资|报销|退款|退回|返现|收益|分红|理赔)/.test(text);
     if (hasInc && !hasExp) return 'income';
     return 'expense';
   }
@@ -739,15 +739,29 @@ const SmartTextParser = (() => {
       .trim();
   }
 
+  function cleanRecipientName(raw) {
+    let s = String(raw || '')
+      .replace(/^(?:支付宝|财付通|微信支付|微信|商户|商家|对方|收款方|收款人)\s*[-—–·:：]\s*/, '')
+      .replace(/\s*(?:交易金额|付款金额|支付金额|收款金额|消费金额|金额|人民币|RMB|CNY|[¥￥])\s*[:：]?\s*[+-]?\s*\d+(?:[.,]\d+)?\s*元?.*$/i, '')
+      .replace(/\s*\d+(?:\.\d{1,2})?\s*元.*$/, '')
+      .replace(/(?:的)?(?:转账|付款|支付|消费|红包|订单)?$/, '')
+      .trim();
+    if (!s || s.length < 1) return '';
+    if (/^(?:人民币|RMB|微信支付|微信|财付通|支付宝|快捷支付|网上支付|消费|支出|转账|付款|支付|你|您|自己|本人|账户|银行卡|余额|余额宝|零钱|零钱通|花呗)$/i.test(s)) {
+      return '';
+    }
+    return s.slice(0, 32);
+  }
+
   function buildBankSummaryNote(fullText, type) {
     const bankPatterns = [
       [/招商银行|招行/, '招行'],
       [/中国农业银行|农业银行|农行|掌上银行/, '农行'],
       [/中国建设银行|建设银行|建行/, '建行'],
-      [/中国工商银行|工商银行|工行/, '工行'],
+      [/中国工商银行|工商银行|工行|工银/, '工行'],
       [/中国银行|中行/, '中行'],
       [/交通银行|交行/, '交行'],
-      [/邮储银行|邮政储蓄/, '邮储'],
+      [/中国邮政储蓄银行|邮政储蓄银行|中国邮政银行|邮储银行|邮政储蓄|邮储/, '邮储'],
       [/平安银行/, '平安'],
       [/浦发银行/, '浦发'],
       [/中信银行/, '中信'],
@@ -807,23 +821,51 @@ const SmartTextParser = (() => {
     if (!merchant) {
       const smsParen = fullText.match(/(?:消费|支出|支取|支付|付款)[^\n(]{0,22}\(([^)]{2,30})\)/);
       if (smsParen) {
-        let pVal = smsParen[1].trim().replace(/^(?:支付宝|财付通|微信支付|微信)\s*[-—–·]\s*/, '').trim();
-        if (pVal && !/^(?:人民币|RMB|微信支付|微信|财付通|支付宝|快捷支付|网上支付|消费|支出)$/i.test(pVal)) {
-          merchant = pVal;
-        }
+        const pVal = cleanRecipientName(smsParen[1]);
+        if (pVal) merchant = pVal;
       }
     }
     if (!merchant) {
-      const smsMerch = fullText.match(/(?:商户|商家|对方)[:\s]+([^,。;\n]{2,28})/);
-      if (smsMerch) merchant = smsMerch[1].trim();
+      const smsMerch = fullText.match(/(?:商户名称|商家名称|收款方|收款人|付款方|交易对方|商户|商家|对方)[:\s]+([^,。;\n]{1,28})/);
+      if (smsMerch) {
+        const mVal = cleanRecipientName(smsMerch[1]);
+        if (mVal) merchant = mVal;
+      }
+    }
+    if (!merchant) {
+      const payTo = fullText.match(/(?:已成功|你已成功|您已成功|你已|您已|已|你|您)?(?:向|给)\s*([^,。;\n]{1,28}?)\s*(?:成功)?(?:付款|支付|转账|发红包|转出|转了)/);
+      if (payTo) {
+        const v = cleanRecipientName(payTo[1]);
+        if (v) merchant = v;
+      }
+    }
+    if (!merchant) {
+      const giveTo = fullText.match(/(?:已成功|成功|已)?(?:转账给|付款给|支付给|转给|付给)\s*([^,。;\n]{1,28})/);
+      if (giveTo) {
+        const v = cleanRecipientName(giveTo[1]);
+        if (v) merchant = v;
+      }
+    }
+    if (!merchant) {
+      const peerAct = fullText.match(/(?:^|\n)([^,。;\n:：]{1,24}?)(?:已收到你的转账|已领取你的红包|向你转账|向你付款|给你转账|给你发来)/);
+      if (peerAct) {
+        const v = cleanRecipientName(peerAct[1]);
+        if (v) merchant = v;
+      }
+    }
+    if (!merchant) {
+      const recvFrom = fullText.match(/(?:收到|来自)\s*([^,。;\n]{1,24}?)\s*(?:的)?(?:转账|付款|红包)/);
+      if (recvFrom) {
+        const v = cleanRecipientName(recvFrom[1]);
+        if (v) merchant = v;
+      }
     }
     if (!merchant) {
       const smsAt = fullText.match(/在([^,。;\n]{2,22}?)(?:消费|支出|刷卡|付款)/);
-      if (smsAt && !/^(?:支付宝|财付通|微信|网上|手机银行)/.test(smsAt[1].trim())) merchant = smsAt[1].trim();
-    }
-    if (!merchant) {
-      const payTo = fullText.match(/(?:已成功向|成功向|已向|向)([^,。;\n]{2,24}?)(?:付款|支付|转账)/);
-      if (payTo && !/^(?:支付宝|财付通|微信)/.test(payTo[1].trim())) merchant = payTo[1].trim();
+      if (smsAt && !/^(?:支付宝|财付通|微信|网上|手机银行)/.test(smsAt[1].trim())) {
+        const v = cleanRecipientName(smsAt[1]);
+        if (v) merchant = v;
+      }
     }
 
     // Clean summary note for structured bank push/SMS notifications when no specific merchant name is present
@@ -942,10 +984,12 @@ const AutoNotifDedup = (() => {
 
   const WALLET_PKGS = new Set(['com.tencent.mm', 'com.eg.android.AlipayGphone']);
   const THIRD_PARTY_HINT_RE = /(?:支付宝|财付通|微信|网联|银联|快捷支付|网上支付|第三方支付|条码支付|花呗)/;
+  const AUTO_NOISE_RE = /(?:验证码|动态密码|校验码|奖品|中奖|体验金|理财体验|理财产品|现金类理财|立减金|代金券|优惠券|满减券|消费券|免息券|加息券|抵扣券|话费券|刷卡金|返现券|卡券|红包雨|最高领|免费领|红包待使用|点击领取|立即领取|去领取|抽奖|理财推荐|七日年化|预期收益|可借额度|最高可借|授信额度|额度提升|借款|贷款|账单分期|最低还款|广告|立即查看优惠|待领取|账单已出|还款提醒|最后还款日|账单金额|本月账单|待还金额|应还金额|信用卡账单|积分即将过期|余额不足|支付失败|扣款失败|交易失败|转账失败|付款失败|权益已到账)/;
+  const AUTO_TX_ACTION_RE = /(?:支付|付款|消费|支出|支取|扣款|扣费|刷卡|转出|汇出|转账|收款(?!码|方|人(?!民币))|收入|入账|到账|存入|汇入|转入|退款|退回|工资|薪资|发薪|代发|报销|结息|分红|交易(?:提醒|成功|完成|金额)|动账(?:提醒|通知)|(?:金额|人民币|RMB|CNY|[¥￥])\s*[+-]\s*\d)/i;
   const GENERIC_NOTE_RE = /^(?:自动记账|支付成功|付款成功|消费|支出|扣款|快捷支付|网上支付|网联消费|银行卡消费|支付宝|微信支付|财付通|微信|花呗|储蓄卡|信用卡|动账提醒|交易提醒|支付通知|服务通知|微信支付凭证|你已支付|你已成功付款|交易完成|支取|转出|入账)$/;
 
-  const WINDOW_SAME_PKG_EXACT_MS = 25 * 1000;
-  const WINDOW_SAME_PKG_DOUBLE_MS = 25 * 1000;
+  const WINDOW_SAME_PKG_EXACT_MS = 5 * 1000;
+  const WINDOW_SAME_PKG_DOUBLE_MS = 8 * 1000;
   const WINDOW_CROSS_CHANNEL_MS = 180 * 1000;
   const WINDOW_CROSS_WITH_HINT_MS = 300 * 1000;
 
@@ -953,10 +997,10 @@ const AutoNotifDedup = (() => {
     [/招商银行|招行|cmb\.pb|95555/i, 'cmb'],
     [/中国农业银行|农业银行|农行|掌上银行|android\.bankabc|95599/i, 'abc'],
     [/中国建设银行|建设银行|建行|龙卡|chinamworld\.main|95533/i, 'ccb'],
-    [/中国工商银行|工商银行|工行|icbc|95588/i, 'icbc'],
+    [/中国工商银行|工商银行|工行|工银|融e联|icbc|95588/i, 'icbc'],
     [/中国银行|中行|chinamworld\.bocmbci|95566/i, 'boc'],
     [/交通银行|交行|bankcomm|95559/i, 'comm'],
-    [/邮储银行|邮政储蓄|psbc|95580/i, 'psbc'],
+    [/中国邮政储蓄银行|邮政储蓄银行|中国邮政银行|邮储银行|邮政储蓄|邮储|psbc|95580/i, 'psbc'],
     [/平安银行|pingan|95511/i, 'pingan'],
     [/浦发银行|spdb|95528/i, 'spdb'],
     [/中信银行|citic|95558/i, 'citic'],
@@ -997,6 +1041,8 @@ const AutoNotifDedup = (() => {
   function isGenericNote(note) {
     const s = String(note || '').trim();
     if (!s || s.length < 2 || GENERIC_NOTE_RE.test(s)) return true;
+    if (/^(?:支付宝快捷支付|微信快捷支付|支付宝支出|支付宝转账|支付宝收款|支付宝入账|微信支出|微信转账|微信收款|微信入账)/.test(s)) return true;
+    if (/(?:招行|农行|建行|工行|中行|交行|邮储|平安|浦发|中信|光大|兴业|民生|广发|银行卡)\d{0,4}\s*·\s*(?:消费|网联消费|快捷支付|网上支付|信用卡消费|银行卡消费|收款|收入)/.test(s)) return true;
     if (/您?尾号\s*\d{2,6}/.test(s)) return true;
     if (/^(?:招商|工商|建设|农业|中国|交通|邮储|平安|中信|光大|民生|浦发|兴业|广发|华夏|北京|上海|宁波)银行(?:\s*·\s*(?:账户|储蓄卡|信用卡|消费|支出|扣款|动账|交易).*)?$/.test(s)) return true;
     return false;
@@ -1162,6 +1208,7 @@ const AutoNotifDedup = (() => {
       const item = rawItems[i];
       const combined = [item.title || '', item.text || ''].filter(Boolean).join('\n').trim();
       if (!combined) continue;
+      if (AUTO_NOISE_RE.test(combined) || !AUTO_TX_ACTION_RE.test(combined)) continue;
       const ts = Number(item.timestamp) || Date.now();
       const parsed = parseFn(combined, item, ts);
       if (!parsed || !parsed.ok) continue;
@@ -1203,11 +1250,18 @@ const AutoNotifDedup = (() => {
           continue;
         }
         // Also deduplicate within the pending confirm batch itself
+        const incBank = detectBankId(inc.pkg, inc.rawShort);
+        const incTail = extractCardTail(inc.rawShort);
         const dupInBatch = confirmCandidates.some(prev => {
           if (prev.parsed.type !== inc.parsed.type) return false;
           if (Math.abs(prev.parsed.amount - inc.parsed.amount) >= 0.005) return false;
           if (Math.abs(prev.ts - inc.ts) > WINDOW_CROSS_WITH_HINT_MS) return false;
-          return prev.pkg === inc.pkg || prev.channel === 'bank' || inc.channel === 'bank';
+          const prevTail = extractCardTail(prev.rawShort);
+          if (prevTail && incTail && prevTail !== incTail) return false;
+          const prevBank = detectBankId(prev.pkg, prev.rawShort);
+          if (prev.channel === 'bank' && inc.channel === 'bank' && prevBank && incBank && prevBank !== incBank) return false;
+          if (prev.pkg === inc.pkg) return Math.abs(prev.ts - inc.ts) <= WINDOW_SAME_PKG_DOUBLE_MS;
+          return prev.channel !== inc.channel || (prev.channel === 'bank' && inc.channel === 'bank');
         });
         if (dupInBatch) {
           mergedCount++;
@@ -1242,6 +1296,8 @@ const AutoNotifDedup = (() => {
           channels: [inc.channel],
           pkgs: inc.pkg ? [inc.pkg] : [],
           rawTexts: [inc.rawShort],
+          bankId: detectBankId(inc.pkg, inc.rawShort),
+          cardTail: extractCardTail(inc.rawShort),
           confidence: inc.parsed.confidence || 'low',
           hasThirdPartyHint: inc.hasThirdPartyHint
         }
@@ -2182,7 +2238,7 @@ const AutoNotifDedup = (() => {
     const ver = typeof ab.getAppVersion === 'function' ? ab.getAppVersion() : '1.0.0';
     updateOfflineBadge(`安卓离线原生版 v${ver}`, 'success-soft');
     const desc = document.getElementById('pwa-offline-desc');
-    if (desc) desc.textContent = '已封装为纯本地离线安卓 App，零网络权限，支持系统分享直达记账与通知栏自动记账';
+    if (desc) desc.textContent = '已封装为本地离线安卓 App，默认纯本地独立记账（不连网、不与 iPhone 同步），支持通知栏自动记账与系统分享直达';
 
     const row = document.getElementById('android-auto-record-row');
     if (row) row.classList.remove('hidden');

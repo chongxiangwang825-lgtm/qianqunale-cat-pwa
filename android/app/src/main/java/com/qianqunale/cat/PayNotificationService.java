@@ -27,7 +27,7 @@ public class PayNotificationService extends NotificationListenerService {
     public static final String KEY_QUEUE = "pending_items";
     public static final String KEY_AUTO_SAVE = "auto_save_enabled";
     private static final int MAX_QUEUE_SIZE = 50;
-    private static final long EXACT_DEDUP_WINDOW_MS = 25_000L;
+    private static final long EXACT_DEDUP_WINDOW_MS = 5_000L;
     private static final int MAX_RECENT_KEYS = 20;
 
     private static final String PKG_WECHAT = "com.tencent.mm";
@@ -49,6 +49,7 @@ public class PayNotificationService extends NotificationListenerService {
             "com.cmbchina.ccd.pluto.cmbActivity",
             "com.icbc",
             "com.icbc.elife",
+            "com.icbc.im",
             "com.chinamworld.main",
             "com.android.bankabc",
             "com.chinamworld.bocmbci",
@@ -66,10 +67,11 @@ public class PayNotificationService extends NotificationListenerService {
             "com.cgbchina.xpt"
     ));
 
-    private static final Pattern AMOUNT_RE = Pattern.compile("(?:[¥￥]\\s*\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?|\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?\\s*元|人民币\\s*\\d+)");
-    private static final Pattern WECHAT_PAY_RE = Pattern.compile("(微信支付|微信收款|服务通知|支付成功|付款成功|已支付|收款到账|已存入零钱|扣费成功|向.+付款|转账收款)");
-    private static final Pattern ALIPAY_PAY_RE = Pattern.compile("(支付成功|付款成功|成功付款|你已付款|已支付|向.+付款|付款[¥￥]?\\d|收款|消费|支出|扣款|花呗|余额宝|到账|动账提醒|交易提醒)");
-    private static final Pattern BANK_PAY_RE = Pattern.compile("(消费|支出|支取|扣款|扣费|快捷支付|网上支付|入账|收入|到账|转出|转入|工资|尾号\\d{4})");
+    private static final Pattern AMOUNT_RE = Pattern.compile("(?:[¥￥]\\s*[+-]?\\s*\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?|[+-]?\\s*\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?\\s*元|人民币\\s*[+-]?\\s*\\d+|金额\\s*[:：]?\\s*[+-]?\\s*\\d+)");
+    private static final Pattern TX_ACTION_RE = Pattern.compile("(?i)(?:支付|付款|消费|支出|支取|扣款|扣费|刷卡|转出|汇出|转账|收款(?!码|方|人(?!民币))|收入|入账|到账|存入|汇入|转入|退款|退回|工资|薪资|发薪|代发|报销|结息|分红|交易(?:提醒|成功|完成|金额)|动账(?:提醒|通知)|(?:金额|人民币|RMB|CNY|[¥￥])\\s*[+-]\\s*\\d)");
+    private static final Pattern WECHAT_PAY_RE = Pattern.compile("(微信支付|微信收款|支付成功|付款成功|已支付|收款(?!码|方|人(?!民币))|收款到账|已存入零钱|扣费成功|扣款成功|向.+付款|转账|退款|退回)");
+    private static final Pattern ALIPAY_PAY_RE = Pattern.compile("(支付成功|付款成功|成功付款|你已付款|已支付|向.+付款|付款[¥￥]?\\d|收款(?!码|方|人(?!民币))|消费|支出|扣款|扣费|转账|转出|转入|退款|退回|到账|动账提醒|交易提醒)");
+    private static final Pattern BANK_PAY_RE = Pattern.compile("(?i)(消费|支出|支取|扣款|扣费|快捷支付|网上支付|条码支付|扫码支付|刷卡|支付|付款|转账|转出|转入|汇出|汇入|收款(?!码|方|人(?!民币))|收入|入账|到账|存入|退款|退回|工资|薪资|发薪|代发|报销|结息|分红|交易(?:提醒|成功|完成|金额)|动账(?:提醒|通知)|(?:金额|人民币|RMB|CNY|[¥￥])\\s*[+-]\\s*\\d)");
     private static final Pattern PROMO_NOISE_RE = Pattern.compile("(验证码|动态密码|校验码|奖品|中奖|体验金|理财体验|理财产品|现金类理财|立减金|代金券|优惠券|满减券|消费券|免息券|加息券|抵扣券|话费券|刷卡金|返现券|卡券|红包雨|最高领|免费领|红包待使用|点击领取|立即领取|去领取|抽奖|理财推荐|七日年化|预期收益|可借额度|最高可借|授信额度|额度提升|借款|贷款|账单分期|最低还款|广告|立即查看优惠|待领取|账单已出|还款提醒|最后还款日|账单金额|本月账单|待还金额|应还金额|信用卡账单|积分即将过期|余额不足|支付失败|扣款失败|交易失败|转账失败|付款失败|权益已到账)");
 
     private final LinkedHashMap<String, Long> recentExactKeys = new LinkedHashMap<>();
@@ -106,6 +108,7 @@ public class PayNotificationService extends NotificationListenerService {
         String combined = title + "\n" + text;
         if (!AMOUNT_RE.matcher(combined).find()) return;
         if (PROMO_NOISE_RE.matcher(combined).find()) return;
+        if (!TX_ACTION_RE.matcher(combined).find()) return;
 
         String accountHint = "微信支付";
         String channel = "bank";
